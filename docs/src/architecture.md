@@ -186,7 +186,13 @@ The operator uses finalizers to ensure proper cleanup:
    - Removes the finalizer
 3. Kubernetes then removes the CR
 
-This ensures resources are properly cleaned up in Keycloak even if the cluster is disrupted.
+If Keycloak cannot be reached or refuses the deletion (as it does for built-in clients such as `account`), the finalizer stays, the status shows `DeleteFailed` with the cause, and the deletion is retried. To let such a resource go without cleanup, set the [`keycloak.hostzero.com/preserve-resource`](./crds.md#preserving-resources-on-deletion) annotation.
+
+If the instance or its credentials Secret has already been deleted from Kubernetes, the operator can no longer clean up. It then removes the finalizer anyway, so that deleting a whole namespace does not hang, and logs that the object may remain in Keycloak. The same applies when [`allowedNamespaces`](./crds/clusterkeycloakrealm.md#restricting-namespaces) no longer lists the namespace.
+
+If the realm or another parent resource is gone, the finalizer is removed as well: Keycloak deletes the children together with their parent.
+
+Deleting a namespace can still hang if Keycloak itself runs in it while the instance is a `ClusterKeycloakInstance` or lives in another namespace. The instance then still exists, but Keycloak no longer answers, so the resources stay in `DeleteFailed` until you set the annotation on them.
 
 ## High Availability
 

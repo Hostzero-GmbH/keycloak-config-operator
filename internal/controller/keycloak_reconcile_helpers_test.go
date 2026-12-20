@@ -71,6 +71,7 @@ func newReconcileHarness(t *testing.T, keycloakHandler http.Handler, objs ...cli
 			WithScheme(scheme).
 			WithObjects(append(base, objs...)...).
 			WithStatusSubresource(
+				&keycloakv1beta1.KeycloakInstance{},
 				&keycloakv1beta1.KeycloakGroup{},
 				&keycloakv1beta1.KeycloakClientScope{},
 				&keycloakv1beta1.KeycloakProtocolMapper{},
@@ -82,6 +83,10 @@ func newReconcileHarness(t *testing.T, keycloakHandler http.Handler, objs ...cli
 				&keycloakv1beta1.KeycloakIdentityProvider{},
 				&keycloakv1beta1.KeycloakIdentityProviderMapper{},
 				&keycloakv1beta1.KeycloakRequiredAction{},
+				&keycloakv1beta1.KeycloakAuthenticationFlow{},
+				&keycloakv1beta1.KeycloakComponent{},
+				&keycloakv1beta1.KeycloakRealmLocalization{},
+				&keycloakv1beta1.KeycloakRoleMapping{},
 			).
 			Build(),
 		manager: keycloak.NewClientManager(logr.Discard()),

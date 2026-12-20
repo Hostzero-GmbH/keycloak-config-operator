@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -202,19 +203,45 @@ func (c *Client) request(ctx context.Context) (*resty.Request, error) {
 
 // ErrNotFound is wrapped by lookups that search a list (such as
 // GetClientByClientID) when the list was read but holds no match. Test it with
-// IsNotFound, which also recognises a 404 from the generic CRUD helpers.
+// IsNotFound, which also recognises a 404 from Keycloak.
 var ErrNotFound = errors.New("not found")
 
-// IsNotFound reports whether err says that Keycloak positively has no such
-// object: an HTTP 404 returned by one of the generic CRUD helpers, whose errors
-// start with the response status ("404 Not Found: …"), or an error wrapping
-// ErrNotFound. Any other error (a 5xx, a timeout, a refused connection) means
-// the lookup failed and says nothing about whether the object exists.
-func IsNotFound(err error) bool {
-	if err == nil {
-		return false
+// APIError is an error response to an admin API request.
+type APIError struct {
+	StatusCode int
+	Status     string
+	Body       string
+}
+
+func newAPIError(resp *resty.Response) *APIError {
+	return &APIError{StatusCode: resp.StatusCode(), Status: resp.Status(), Body: string(resp.Body())}
+}
+
+func (e *APIError) Error() string {
+	return e.Status + ": " + e.Body
+}
+
+// fromKeycloak reports whether the response has the JSON body Keycloak sends
+// with an error, as opposed to one from an ingress or proxy in front of it.
+func (e *APIError) fromKeycloak() bool {
+	var body struct {
+		Error        string `json:"error"`
+		ErrorMessage string `json:"errorMessage"`
 	}
-	return errors.Is(err, ErrNotFound) || strings.HasPrefix(err.Error(), "404")
+	return json.Unmarshal([]byte(e.Body), &body) == nil && (body.Error != "" || body.ErrorMessage != "")
+}
+
+// IsNotFound reports whether err says that Keycloak positively has no such
+// object: a 404 that Keycloak itself sent, or an error wrapping ErrNotFound. Any
+// other error (a 5xx, a timeout, a refused connection, the 404 of an ingress
+// that has no route to Keycloak) means the lookup failed and says nothing about
+// whether the object exists.
+func IsNotFound(err error) bool {
+	if errors.Is(err, ErrNotFound) {
+		return true
+	}
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound && apiErr.fromKeycloak()
 }
 
 // Create creates a resource and returns its ID (from Location header)
@@ -230,7 +257,7 @@ func (c *Client) Create(ctx context.Context, path string, body interface{}) (str
 	}
 
 	if resp.IsError() {
-		return "", fmt.Errorf("%s: %s", resp.Status(), string(resp.Body()))
+		return "", newAPIError(resp)
 	}
 
 	// Extract ID from Location header
@@ -258,7 +285,7 @@ func (c *Client) Get(ctx context.Context, path string, result interface{}) error
 	}
 
 	if resp.IsError() {
-		return fmt.Errorf("%s: %s", resp.Status(), string(resp.Body()))
+		return newAPIError(resp)
 	}
 
 	return nil
@@ -277,7 +304,7 @@ func (c *Client) Update(ctx context.Context, path string, body interface{}) erro
 	}
 
 	if resp.IsError() {
-		return fmt.Errorf("%s: %s", resp.Status(), string(resp.Body()))
+		return newAPIError(resp)
 	}
 
 	return nil
@@ -298,7 +325,7 @@ func (c *Client) put(ctx context.Context, path string, body interface{}, result 
 	}
 
 	if resp.IsError() {
-		return fmt.Errorf("%s: %s", resp.Status(), string(resp.Body()))
+		return newAPIError(resp)
 	}
 
 	return nil
@@ -317,7 +344,7 @@ func (c *Client) Delete(ctx context.Context, path string) error {
 	}
 
 	if resp.IsError() {
-		return fmt.Errorf("%s: %s", resp.Status(), string(resp.Body()))
+		return newAPIError(resp)
 	}
 
 	return nil
@@ -340,7 +367,7 @@ func (c *Client) List(ctx context.Context, path string, params map[string]string
 	}
 
 	if resp.IsError() {
-		return fmt.Errorf("%s: %s", resp.Status(), string(resp.Body()))
+		return newAPIError(resp)
 	}
 
 	return nil
@@ -393,7 +420,7 @@ func (c *Client) Post(ctx context.Context, path string, body interface{}, result
 	}
 
 	if resp.IsError() {
-		return fmt.Errorf("%s: %s", resp.Status(), string(resp.Body()))
+		return newAPIError(resp)
 	}
 
 	return nil
@@ -453,7 +480,7 @@ func (c *Client) CreateRealmFromDefinition(ctx context.Context, definition json.
 			return fmt.Errorf("request failed: %w", err)
 		}
 		if resp.IsError() {
-			return fmt.Errorf("%s: %s", resp.Status(), string(resp.Body()))
+			return newAPIError(resp)
 		}
 		return nil
 	})
@@ -569,6 +596,12 @@ func (c *Client) RegenerateClientSecret(ctx context.Context, realmName, clientID
 func (c *Client) GetClientServiceAccount(ctx context.Context, realmName, clientID string) (*UserRepresentation, error) {
 	var user UserRepresentation
 	if err := c.Get(ctx, "/admin/realms/"+url.PathEscape(realmName)+"/clients/"+url.PathEscape(clientID)+"/service-account-user", &user); err != nil {
+		// Keycloak answers 400, not 404, when the client has no service account.
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest &&
+			strings.Contains(apiErr.Body, "Service account not enabled") {
+			return nil, fmt.Errorf("%w: %w", ErrNotFound, err)
+		}
 		return nil, err
 	}
 	return &user, nil
@@ -1251,7 +1284,7 @@ func (c *Client) RemoveRealmRoleComposites(ctx context.Context, realmName, roleN
 		return fmt.Errorf("request failed: %w", err)
 	}
 	if resp.IsError() {
-		return fmt.Errorf("%s: %s", resp.Status(), string(resp.Body()))
+		return newAPIError(resp)
 	}
 	return nil
 }
@@ -1290,7 +1323,7 @@ func (c *Client) RemoveClientRoleComposites(ctx context.Context, realmName, clie
 		return fmt.Errorf("request failed: %w", err)
 	}
 	if resp.IsError() {
-		return fmt.Errorf("%s: %s", resp.Status(), string(resp.Body()))
+		return newAPIError(resp)
 	}
 	return nil
 }
@@ -1318,7 +1351,7 @@ func (c *Client) DeleteRealmRolesFromUser(ctx context.Context, realmName, userID
 		return fmt.Errorf("request failed: %w", err)
 	}
 	if resp.IsError() {
-		return fmt.Errorf("%s: %s", resp.Status(), string(resp.Body()))
+		return newAPIError(resp)
 	}
 	return nil
 }
@@ -1342,7 +1375,7 @@ func (c *Client) DeleteClientRolesFromUser(ctx context.Context, realmName, clien
 		return fmt.Errorf("request failed: %w", err)
 	}
 	if resp.IsError() {
-		return fmt.Errorf("%s: %s", resp.Status(), string(resp.Body()))
+		return newAPIError(resp)
 	}
 	return nil
 }
@@ -1366,7 +1399,7 @@ func (c *Client) DeleteRealmRolesFromGroup(ctx context.Context, realmName, group
 		return fmt.Errorf("request failed: %w", err)
 	}
 	if resp.IsError() {
-		return fmt.Errorf("%s: %s", resp.Status(), string(resp.Body()))
+		return newAPIError(resp)
 	}
 	return nil
 }
@@ -1390,7 +1423,7 @@ func (c *Client) DeleteClientRolesFromGroup(ctx context.Context, realmName, clie
 		return fmt.Errorf("request failed: %w", err)
 	}
 	if resp.IsError() {
-		return fmt.Errorf("%s: %s", resp.Status(), string(resp.Body()))
+		return newAPIError(resp)
 	}
 	return nil
 }
@@ -1964,7 +1997,7 @@ func (c *Client) GetRaw(ctx context.Context, path string) (json.RawMessage, erro
 	}
 
 	if resp.IsError() {
-		return nil, fmt.Errorf("%s: %s", resp.Status(), string(resp.Body()))
+		return nil, newAPIError(resp)
 	}
 
 	return resp.Body(), nil
@@ -1987,7 +2020,7 @@ func (c *Client) ListRaw(ctx context.Context, path string, params map[string]str
 	}
 
 	if resp.IsError() {
-		return nil, fmt.Errorf("%s: %s", resp.Status(), string(resp.Body()))
+		return nil, newAPIError(resp)
 	}
 
 	// Parse as array of raw messages

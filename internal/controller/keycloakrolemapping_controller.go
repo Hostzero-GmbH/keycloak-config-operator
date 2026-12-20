@@ -73,8 +73,8 @@ func (r *KeycloakRoleMappingReconciler) Reconcile(ctx context.Context, req ctrl.
 			// Remove role mapping from Keycloak unless preserve annotation is set
 			if ShouldPreserveResource(mapping) {
 				log.Info("preserving role mapping in Keycloak due to annotation", "annotation", PreserveResourceAnnotation)
-			} else if err := r.removeRoleMapping(ctx, mapping); err != nil {
-				log.Error(err, "failed to remove role mapping")
+			} else if err := r.removeRoleMapping(ctx, mapping); !finishCleanup(ctx, controllerName, err) {
+				return writeDeleteFailed(ctx, r.Client, mapping, err)
 			}
 
 			controllerutil.RemoveFinalizer(mapping, FinalizerName)
@@ -193,13 +193,13 @@ func (r *KeycloakRoleMappingReconciler) resolveSubject(ctx context.Context, mapp
 		if err != nil {
 			return "user", "", "", nil, err
 		}
-		if !user.Status.Ready || user.Status.UserID == "" {
-			return "user", "", "", nil, fmt.Errorf("user %s is not ready", user.Name)
-		}
 
 		res, err := ResolveRealm(ctx, r.Client, r.ClientManager, user.Namespace, user.Spec.RealmRef, user.Spec.ClusterRealmRef)
 		if err != nil {
 			return "user", "", "", nil, err
+		}
+		if !user.Status.Ready || user.Status.UserID == "" {
+			return "user", "", "", nil, fmt.Errorf("user %s is not ready", user.Name)
 		}
 		res.RecordIn(&mapping.Status.Instance, &mapping.Status.Realm)
 
@@ -211,13 +211,13 @@ func (r *KeycloakRoleMappingReconciler) resolveSubject(ctx context.Context, mapp
 		if err != nil {
 			return "group", "", "", nil, err
 		}
-		if !group.Status.Ready || group.Status.GroupID == "" {
-			return "group", "", "", nil, fmt.Errorf("group %s is not ready", group.Name)
-		}
 
 		res, err := r.resolveRealmFromGroup(ctx, group)
 		if err != nil {
 			return "group", "", "", nil, err
+		}
+		if !group.Status.Ready || group.Status.GroupID == "" {
+			return "group", "", "", nil, fmt.Errorf("group %s is not ready", group.Name)
 		}
 		res.RecordIn(&mapping.Status.Instance, &mapping.Status.Realm)
 
@@ -265,7 +265,7 @@ func findExistingGroupID(ctx context.Context, kc *keycloak.Client, realmName, pa
 		return "", fmt.Errorf("failed to look up group %q: %w", path, err)
 	}
 	if err != nil || group.ID == nil || *group.ID == "" {
-		return "", fmt.Errorf("group %q not found in realm %q", path, realmName)
+		return "", fmt.Errorf("group %q in realm %q: %w", path, realmName, keycloak.ErrNotFound)
 	}
 	return *group.ID, nil
 }
@@ -293,8 +293,11 @@ func (r *KeycloakRoleMappingReconciler) resolveRole(ctx context.Context, mapping
 				clients, err := kc.GetClients(ctx, realmName, map[string]string{
 					"clientId": *mapping.Spec.Role.ClientID,
 				})
-				if err != nil || len(clients) == 0 {
-					return roleName, "client", "", fmt.Errorf("client %s not found", *mapping.Spec.Role.ClientID)
+				if err != nil {
+					return roleName, "client", "", fmt.Errorf("failed to look up client %s: %w", *mapping.Spec.Role.ClientID, err)
+				}
+				if len(clients) == 0 {
+					return roleName, "client", "", fmt.Errorf("client %s: %w", *mapping.Spec.Role.ClientID, keycloak.ErrNotFound)
 				}
 				clientUUID = *clients[0].ID
 			}
@@ -381,13 +384,13 @@ func (r *KeycloakRoleMappingReconciler) resolveServiceAccountSubject(ctx context
 	if err := r.Get(ctx, types.NamespacedName{Name: ref.Name, Namespace: mapping.Namespace}, client); err != nil {
 		return nil, nil, "", fmt.Errorf("failed to get client %s/%s: %w", mapping.Namespace, ref.Name, err)
 	}
-	if !client.Status.Ready || client.Status.ClientUUID == "" {
-		return nil, nil, "", fmt.Errorf("client %s is not ready", client.Name)
-	}
 
 	res, err := ResolveRealm(ctx, r.Client, r.ClientManager, client.Namespace, client.Spec.RealmRef, client.Spec.ClusterRealmRef)
 	if err != nil {
 		return nil, nil, "", err
+	}
+	if !client.Status.Ready || client.Status.ClientUUID == "" {
+		return nil, nil, "", fmt.Errorf("client %s is not ready", client.Name)
 	}
 	res.RecordIn(&mapping.Status.Instance, &mapping.Status.Realm)
 
@@ -395,20 +398,16 @@ func (r *KeycloakRoleMappingReconciler) resolveServiceAccountSubject(ctx context
 }
 
 func (r *KeycloakRoleMappingReconciler) removeRoleMapping(ctx context.Context, mapping *keycloakv1beta1.KeycloakRoleMapping) error {
-	log := log.FromContext(ctx)
-
 	// Resolve the subject
 	subjectType, subjectID, realmName, kc, err := r.resolveSubject(ctx, mapping)
 	if err != nil {
-		log.Error(err, "failed to resolve subject for cleanup")
-		return nil // Don't block deletion
+		return err
 	}
 
 	// Resolve the role
 	roleName, roleType, clientUUID, err := r.resolveRole(ctx, mapping, kc, realmName)
 	if err != nil {
-		log.Error(err, "failed to resolve role for cleanup")
-		return nil
+		return err
 	}
 
 	// Get the role object
@@ -419,8 +418,7 @@ func (r *KeycloakRoleMappingReconciler) removeRoleMapping(ctx context.Context, m
 		role, err = kc.GetRealmRole(ctx, realmName, roleName)
 	}
 	if err != nil {
-		log.Error(err, "failed to get role for cleanup")
-		return nil
+		return err
 	}
 
 	roles := []keycloak.RoleRepresentation{*role}
@@ -438,11 +436,7 @@ func (r *KeycloakRoleMappingReconciler) removeRoleMapping(ctx context.Context, m
 		}
 	}
 
-	if err != nil {
-		log.Error(err, "failed to remove role mapping")
-	}
-
-	return nil
+	return err
 }
 
 func (r *KeycloakRoleMappingReconciler) updateStatus(ctx context.Context, mapping *keycloakv1beta1.KeycloakRoleMapping, ready bool, status, message, subjectType, subjectID, roleName, roleType string) (ctrl.Result, error) {

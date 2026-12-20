@@ -65,9 +65,8 @@ func (r *KeycloakRealmReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			// Delete realm from Keycloak unless preserve annotation is set
 			if ShouldPreserveResource(realm) {
 				log.Info("preserving realm in Keycloak due to annotation", "annotation", PreserveResourceAnnotation)
-			} else if err := r.deleteRealm(ctx, realm); err != nil {
-				log.Error(err, "failed to delete realm from Keycloak")
-				// Continue with finalizer removal even on error
+			} else if err := r.deleteRealm(ctx, realm); !finishCleanup(ctx, controllerName, err) {
+				return writeDeleteFailed(ctx, r.Client, realm, err)
 			}
 
 			// Remove finalizer
@@ -217,66 +216,15 @@ func (r *KeycloakRealmReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 func (r *KeycloakRealmReconciler) getKeycloakClient(ctx context.Context, realm *keycloakv1beta1.KeycloakRealm) (*keycloak.Client, *keycloakv1beta1.InstanceRef, error) {
 	if realm.Spec.ClusterInstanceRef != nil {
-		instanceRef := &keycloakv1beta1.InstanceRef{
-			ClusterInstanceRef: realm.Spec.ClusterInstanceRef.Name,
-		}
-
-		instance := &keycloakv1beta1.ClusterKeycloakInstance{}
-		if err := r.Get(ctx, types.NamespacedName{Name: realm.Spec.ClusterInstanceRef.Name}, instance); err != nil {
-			return nil, instanceRef, fmt.Errorf("failed to get ClusterKeycloakInstance %s: %w", realm.Spec.ClusterInstanceRef.Name, err)
-		}
-
-		if err := checkClusterInstanceAccess(instance, realm.Namespace); err != nil {
-			return nil, instanceRef, err
-		}
-
-		if !instance.Status.Ready {
-			return nil, instanceRef, fmt.Errorf("ClusterKeycloakInstance %s is not ready", realm.Spec.ClusterInstanceRef.Name)
-		}
-
-		cfg, err := GetKeycloakConfigFromClusterInstance(ctx, r.Client, instance)
-		if err != nil {
-			return nil, instanceRef, fmt.Errorf("failed to get Keycloak config from ClusterKeycloakInstance %s: %w", realm.Spec.ClusterInstanceRef.Name, err)
-		}
-
-		kc := r.ClientManager.GetOrCreateClient(clusterInstanceKey(realm.Spec.ClusterInstanceRef.Name), cfg)
-		if kc == nil {
-			return nil, instanceRef, fmt.Errorf("Keycloak client not available for cluster instance %s", realm.Spec.ClusterInstanceRef.Name)
-		}
-
-		return kc, instanceRef, nil
+		name := realm.Spec.ClusterInstanceRef.Name
+		kc, _, err := getKeycloakClientForClusterInstance(ctx, r.Client, r.ClientManager, name, realm.Namespace)
+		return kc, &keycloakv1beta1.InstanceRef{ClusterInstanceRef: name}, err
 	}
 
 	if realm.Spec.InstanceRef != nil {
-		instanceName := types.NamespacedName{
-			Name:      realm.Spec.InstanceRef.Name,
-			Namespace: realm.Namespace,
-		}
-
-		instanceRef := &keycloakv1beta1.InstanceRef{
-			InstanceRef: fmt.Sprintf("%s/%s", realm.Namespace, realm.Spec.InstanceRef.Name),
-		}
-
-		instance := &keycloakv1beta1.KeycloakInstance{}
-		if err := r.Get(ctx, instanceName, instance); err != nil {
-			return nil, instanceRef, fmt.Errorf("failed to get KeycloakInstance %s: %w", instanceName, err)
-		}
-
-		if !instance.Status.Ready {
-			return nil, instanceRef, fmt.Errorf("KeycloakInstance %s is not ready", instanceName)
-		}
-
-		cfg, err := GetKeycloakConfigFromInstance(ctx, r.Client, instance)
-		if err != nil {
-			return nil, instanceRef, fmt.Errorf("failed to get Keycloak config: %w", err)
-		}
-
-		kc := r.ClientManager.GetOrCreateClient(instanceName.String(), cfg)
-		if kc == nil {
-			return nil, instanceRef, fmt.Errorf("Keycloak client not available for instance %s", instanceName)
-		}
-
-		return kc, instanceRef, nil
+		key := types.NamespacedName{Name: realm.Spec.InstanceRef.Name, Namespace: realm.Namespace}
+		kc, _, err := getKeycloakClientForInstance(ctx, r.Client, r.ClientManager, key)
+		return kc, &keycloakv1beta1.InstanceRef{InstanceRef: key.String()}, err
 	}
 
 	return nil, nil, fmt.Errorf("either instanceRef or clusterInstanceRef must be specified")

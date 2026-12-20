@@ -63,8 +63,8 @@ func (r *KeycloakProtocolMapperReconciler) Reconcile(ctx context.Context, req ct
 			// Delete protocol mapper from Keycloak unless preserve annotation is set
 			if ShouldPreserveResource(mapper) {
 				log.Info("preserving protocol mapper in Keycloak due to annotation", "annotation", PreserveResourceAnnotation)
-			} else if err := r.deleteMapper(ctx, mapper); err != nil {
-				log.Error(err, "failed to delete protocol mapper from Keycloak")
+			} else if err := r.deleteMapper(ctx, mapper); !finishCleanup(ctx, controllerName, err) {
+				return writeDeleteFailed(ctx, r.Client, mapper, err)
 			}
 
 			controllerutil.RemoveFinalizer(mapper, FinalizerName)
@@ -212,10 +212,6 @@ func (r *KeycloakProtocolMapperReconciler) getFromClient(ctx context.Context, ma
 		return nil, "", "", "", fmt.Errorf("failed to get KeycloakClient %s: %w", clientName, err)
 	}
 
-	if !kcClient.Status.Ready {
-		return nil, "", "", "", fmt.Errorf("KeycloakClient %s is not ready", clientName)
-	}
-
 	if kcClient.Status.ClientUUID == "" {
 		return nil, "", "", "", fmt.Errorf("KeycloakClient %s has no clientUUID", clientName)
 	}
@@ -224,6 +220,9 @@ func (r *KeycloakProtocolMapperReconciler) getFromClient(ctx context.Context, ma
 	res, err := ResolveRealm(ctx, r.Client, r.ClientManager, kcClient.Namespace, kcClient.Spec.RealmRef, kcClient.Spec.ClusterRealmRef)
 	if err != nil {
 		return nil, "", "", "", err
+	}
+	if !kcClient.Status.Ready {
+		return nil, "", "", "", fmt.Errorf("KeycloakClient %s is not ready", clientName)
 	}
 	res.RecordIn(&mapper.Status.Instance, &mapper.Status.Realm)
 
@@ -241,10 +240,6 @@ func (r *KeycloakProtocolMapperReconciler) getFromClientScope(ctx context.Contex
 		return nil, "", "", "", fmt.Errorf("failed to get KeycloakClientScope %s: %w", scopeName, err)
 	}
 
-	if !scope.Status.Ready {
-		return nil, "", "", "", fmt.Errorf("KeycloakClientScope %s is not ready", scopeName)
-	}
-
 	// Get scope ID from resource path
 	scopeID := extractIDFromPath(scope.Status.ResourcePath)
 	if scopeID == "" {
@@ -255,6 +250,9 @@ func (r *KeycloakProtocolMapperReconciler) getFromClientScope(ctx context.Contex
 	res, err := ResolveRealm(ctx, r.Client, r.ClientManager, scope.Namespace, scope.Spec.RealmRef, scope.Spec.ClusterRealmRef)
 	if err != nil {
 		return nil, "", "", "", err
+	}
+	if !scope.Status.Ready {
+		return nil, "", "", "", fmt.Errorf("KeycloakClientScope %s is not ready", scopeName)
 	}
 	res.RecordIn(&mapper.Status.Instance, &mapper.Status.Realm)
 
@@ -281,10 +279,12 @@ func (r *KeycloakProtocolMapperReconciler) updateStatus(ctx context.Context, map
 	mapper.Status.Ready = ready
 	mapper.Status.Status = status
 	mapper.Status.Message = message
-	mapper.Status.MapperID = mapperID
-	mapper.Status.MapperName = mapperName
-	mapper.Status.ParentType = parentType
-	mapper.Status.ParentID = parentID
+	if mapperID != "" {
+		mapper.Status.MapperID = mapperID
+		mapper.Status.MapperName = mapperName
+		mapper.Status.ParentType = parentType
+		mapper.Status.ParentID = parentID
+	}
 
 	if ready {
 		mapper.Status.ObservedGeneration = mapper.Generation

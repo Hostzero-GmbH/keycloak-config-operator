@@ -531,6 +531,8 @@ func TestIsNotFound(t *testing.T) {
 	mux.HandleFunc("/admin/realms/my-realm/organizations/broken/identity-providers", func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `{"error":"boom"}`, http.StatusInternalServerError)
 	})
+	// Anything the mux does not know answers "404 page not found", as an ingress
+	// does that has no route to Keycloak.
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
@@ -539,10 +541,41 @@ func TestIsNotFound(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, IsNotFound(err))
 
+	_, err = c.GetOrganizationIdentityProviders(context.Background(), "my-realm", "unrouted")
+	require.ErrorContains(t, err, "404")
+	assert.False(t, IsNotFound(err), "a 404 that Keycloak did not send says nothing about the object")
+
 	_, err = c.GetOrganizationIdentityProviders(context.Background(), "my-realm", "broken")
 	require.Error(t, err)
 	assert.False(t, IsNotFound(err))
 	assert.False(t, IsNotFound(nil))
+}
+
+// TestGetClientServiceAccount_NotFound checks that only the answer for a client
+// without a service account is reported as not found, not every 400.
+func TestGetClientServiceAccount_NotFound(t *testing.T) {
+	body := ""
+	mux := http.NewServeMux()
+	mux.HandleFunc("/realms/master/protocol/openid-connect/token", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"access_token":"test","expires_in":300,"token_type":"Bearer"}`))
+	})
+	mux.HandleFunc("/admin/", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, body, http.StatusBadRequest)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	c := newTestClient(t, srv.URL)
+
+	body = `{"error":"Service account not enabled for the client 'app'"}`
+	_, err := c.GetClientServiceAccount(context.Background(), "my-realm", "id")
+	assert.True(t, IsNotFound(err))
+	var apiErr *APIError
+	assert.ErrorAs(t, err, &apiErr, "the response stays in the chain")
+
+	body = `{"error":"invalid_request"}`
+	_, err = c.GetClientServiceAccount(context.Background(), "my-realm", "id")
+	require.Error(t, err)
+	assert.False(t, IsNotFound(err))
 }
 
 // TestGetClientByClientID_NotFound checks that only an empty listing is
