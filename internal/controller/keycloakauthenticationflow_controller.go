@@ -182,8 +182,8 @@ func (r *KeycloakAuthenticationFlowReconciler) Reconcile(ctx context.Context, re
 		if controllerutil.ContainsFinalizer(flow, FinalizerName) {
 			if ShouldPreserveResource(flow) {
 				log.Info("preserving flow in Keycloak due to annotation", "annotation", PreserveResourceAnnotation)
-			} else if err := r.deleteFlow(ctx, flow); !cleanupDone(ctx, controllerName, err) {
-				return r.updateStatus(ctx, flow, false, DeleteFailedReason, fmt.Sprintf("Failed to delete authentication flow: %v", err), "", "")
+			} else if err := r.deleteFlow(ctx, flow); !finishCleanup(ctx, controllerName, err) {
+				return writeDeleteFailed(ctx, r.Client, flow, err)
 			}
 
 			controllerutil.RemoveFinalizer(flow, FinalizerName)

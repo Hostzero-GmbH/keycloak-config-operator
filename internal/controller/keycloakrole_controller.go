@@ -59,8 +59,8 @@ func (r *KeycloakRoleReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			// Delete role from Keycloak unless preserve annotation is set
 			if ShouldPreserveResource(role) {
 				log.Info("preserving role in Keycloak due to annotation", "annotation", PreserveResourceAnnotation)
-			} else if err := r.deleteRole(ctx, role); !cleanupDone(ctx, controllerName, err) {
-				return r.updateStatus(ctx, role, false, DeleteFailedReason, fmt.Sprintf("Failed to delete role: %v", err), "", "", false, "")
+			} else if err := r.deleteRole(ctx, role); !finishCleanup(ctx, controllerName, err) {
+				return writeDeleteFailed(ctx, r.Client, role, err)
 			}
 
 			controllerutil.RemoveFinalizer(role, FinalizerName)
@@ -326,10 +326,6 @@ func (r *KeycloakRoleReconciler) getKeycloakClientAndRealmFromClient(ctx context
 		return nil, "", "", fmt.Errorf("failed to get KeycloakClient %s: %w", clientKey, err)
 	}
 
-	if !kcClient.Status.Ready {
-		return nil, "", "", fmt.Errorf("KeycloakClient %s is not ready", clientKey)
-	}
-
 	if kcClient.Status.ClientUUID == "" {
 		return nil, "", "", fmt.Errorf("KeycloakClient %s has no clientUUID", clientKey)
 	}
@@ -337,6 +333,9 @@ func (r *KeycloakRoleReconciler) getKeycloakClientAndRealmFromClient(ctx context
 	res, err := ResolveRealm(ctx, r.Client, r.ClientManager, kcClient.Namespace, kcClient.Spec.RealmRef, kcClient.Spec.ClusterRealmRef)
 	if err != nil {
 		return nil, "", "", err
+	}
+	if !kcClient.Status.Ready {
+		return nil, "", "", fmt.Errorf("KeycloakClient %s is not ready", clientKey)
 	}
 	res.RecordIn(&role.Status.Instance, &role.Status.Realm)
 	return res.Client, res.RealmName, kcClient.Status.ClientUUID, nil

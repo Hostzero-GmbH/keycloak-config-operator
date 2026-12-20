@@ -183,6 +183,7 @@ This is useful for scenarios like:
 - Migrating management of a resource to a different system
 - Temporarily removing operator control without losing data
 - Testing or debugging without affecting production resources
+- Releasing a CR that is stuck in `DeleteFailed`, for example because Keycloak is gone for good. The annotation can be set after the CR was deleted
 
 > **Note**: The annotation value must be exactly `"true"` (as a string) to preserve the resource. Any other value (or absence of the annotation) will result in normal deletion behavior.
 

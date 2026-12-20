@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	keycloakv1beta1 "github.com/Hostzero-GmbH/keycloak-operator/api/v1beta1"
 	"github.com/Hostzero-GmbH/keycloak-operator/internal/keycloak"
@@ -151,8 +152,8 @@ func (r *KeycloakIdentityProviderReconciler) reconcileTokenExchange(
 // scope-permission), but the policy in realm-management's resource server
 // would otherwise stay as an orphan.
 //
-// Called with best-effort semantics: errors are logged by the caller but
-// don't block IdP deletion (the IdP is going away anyway).
+// A client or policy that is already gone is not an error: the cleanup runs
+// again whenever the deletion of the IdP itself has to be retried.
 func (r *KeycloakIdentityProviderReconciler) cleanupTokenExchange(
 	ctx context.Context,
 	kc *keycloak.Client,
@@ -164,6 +165,9 @@ func (r *KeycloakIdentityProviderReconciler) cleanupTokenExchange(
 	}
 
 	realmMgmt, err := kc.GetClientByClientID(ctx, realmName, "realm-management")
+	if keycloak.IsNotFound(err) {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("look up realm-management client: %w", err)
 	}
@@ -171,7 +175,14 @@ func (r *KeycloakIdentityProviderReconciler) cleanupTokenExchange(
 		return nil
 	}
 
-	if err := kc.DeletePolicy(ctx, realmName, *realmMgmt.ID, idp.Status.TokenExchange.PolicyID); err != nil {
+	err = kc.DeletePolicy(ctx, realmName, *realmMgmt.ID, idp.Status.TokenExchange.PolicyID)
+	// This endpoint answers 404 with an empty body, which IsNotFound does not
+	// take for Keycloak's. The lookup above has just shown that it is.
+	var apiErr *keycloak.APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("delete managed policy %s: %w", idp.Status.TokenExchange.PolicyID, err)
 	}
 	return nil

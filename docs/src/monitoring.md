@@ -50,7 +50,7 @@ The `error_type` label can have the following values:
 - `keycloak_api_error` - Keycloak API call failed
 - `lookup_error` - Could not find out whether the object exists in Keycloak (the lookup failed); nothing is created and the reconcile is retried
 - `delete_error` - Could not delete the object in Keycloak; the finalizer stays and the deletion is retried
-- `cleanup_skipped` - The resource was deleted without cleanup in Keycloak because something it references (realm, instance, credentials Secret) no longer exists, or because `allowedNamespaces` rejects its namespace
+- `cleanup_skipped` - The resource was deleted but its object may remain in Keycloak, because the instance or its credentials Secret no longer exists, or because `allowedNamespaces` rejects its namespace
 - `secret_sync_error` - Failed to synchronize client secret
 
 ## Monitoring Recommendations

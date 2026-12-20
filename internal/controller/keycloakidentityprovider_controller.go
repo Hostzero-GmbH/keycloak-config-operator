@@ -64,18 +64,8 @@ func (r *KeycloakIdentityProviderReconciler) Reconcile(ctx context.Context, req 
 			// Delete identity provider from Keycloak unless preserve annotation is set
 			if ShouldPreserveResource(idp) {
 				log.Info("preserving identity provider in Keycloak due to annotation", "annotation", PreserveResourceAnnotation)
-			} else {
-				// Best-effort cleanup of the operator-managed token-exchange policy
-				// in realm-management's authz resource server before the IdP itself
-				// goes away. Errors are logged but don't block deletion.
-				if kc, realmName, resolveErr := r.getKeycloakClientAndRealm(ctx, idp); resolveErr == nil {
-					if cleanupErr := r.cleanupTokenExchange(ctx, kc, realmName, idp); cleanupErr != nil {
-						log.Error(cleanupErr, "failed to clean up token-exchange policy")
-					}
-				}
-				if err := r.deleteIdentityProvider(ctx, idp); !cleanupDone(ctx, controllerName, err) {
-					return r.updateStatus(ctx, idp, false, DeleteFailedReason, fmt.Sprintf("Failed to delete identity provider: %v", err), "")
-				}
+			} else if err := r.deleteIdentityProvider(ctx, idp); !finishCleanup(ctx, controllerName, err) {
+				return writeDeleteFailed(ctx, r.Client, idp, err)
 			}
 
 			controllerutil.RemoveFinalizer(idp, FinalizerName)
@@ -384,6 +374,12 @@ func (r *KeycloakIdentityProviderReconciler) deleteIdentityProvider(ctx context.
 	alias := identifierValue(idp.Spec.Alias)
 	if alias == "" {
 		return nil
+	}
+
+	// The operator-managed token-exchange policy lives in realm-management, so it
+	// does not go away with the identity provider.
+	if err := r.cleanupTokenExchange(ctx, kc, realmName, idp); err != nil {
+		return fmt.Errorf("failed to clean up the token-exchange policy: %w", err)
 	}
 	return kc.DeleteIdentityProvider(ctx, realmName, alias)
 }

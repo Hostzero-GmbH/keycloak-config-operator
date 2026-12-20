@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -114,6 +116,23 @@ func cleanupCases(t *testing.T) []cleanupCase {
 	}
 
 	return append(cases,
+		cleanupCase{
+			name: "client role",
+			object: &keycloakv1beta1.KeycloakRole{
+				ObjectMeta: withFinalizer(metav1.ObjectMeta{Name: "editor"}),
+				Spec:       keycloakv1beta1.KeycloakRoleSpec{ClientRef: &keycloakv1beta1.ResourceRef{Name: "my-app"}, Name: strPtr("editor")},
+				Status:     keycloakv1beta1.KeycloakRoleStatus{RoleName: "editor", IsClientRole: true, ClientID: "client-id"},
+			},
+			parents: []client.Object{&keycloakv1beta1.KeycloakClient{
+				ObjectMeta: metav1.ObjectMeta{Name: "my-app", Namespace: reconcileNamespace},
+				Spec:       keycloakv1beta1.KeycloakClientSpec{RealmRef: realmRef, ClientId: strPtr("my-app")},
+				Status:     keycloakv1beta1.KeycloakClientStatus{Ready: true, ClientUUID: "client-id"},
+			}},
+			newR: func(h *reconcileHarness) reconcile.Reconciler {
+				return &KeycloakRoleReconciler{Client: h.client, Scheme: h.client.Scheme(), ClientManager: h.manager}
+			},
+			deletes: realmAdmin + "/clients/client-id/roles/editor",
+		},
 		cleanupCase{
 			name: "authentication flow",
 			object: &keycloakv1beta1.KeycloakAuthenticationFlow{
@@ -223,23 +242,68 @@ func TestReconcile_FailedDeleteKeepsFinalizer(t *testing.T) {
 	}
 }
 
-// TestReconcile_DeleteWithoutParent pins that a resource whose instance is
-// already gone can still be deleted, so that deleting a namespace never hangs.
-func TestReconcile_DeleteWithoutParent(t *testing.T) {
+// TestReconcile_DeleteWithoutInstance pins that a resource can still be deleted
+// when its instance, or the credentials Secret of the instance, is gone, so that
+// deleting a namespace never hangs. By then the controllers above it have
+// usually noticed, so neither the instance nor any parent is ready any more.
+func TestReconcile_DeleteWithoutInstance(t *testing.T) {
+	meta := func(name string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Name: name, Namespace: reconcileNamespace}
+	}
+	for what, gone := range map[string]client.Object{
+		"instance": &keycloakv1beta1.KeycloakInstance{ObjectMeta: meta("kci")},
+		"secret":   &corev1.Secret{ObjectMeta: meta("admin")},
+	} {
+		for _, tc := range cleanupCases(t) {
+			t.Run(what+" of "+tc.name, func(t *testing.T) {
+				fakeKC := &cleanupKeycloak{}
+				h := tc.harness(t, fakeKC)
+				ctx := context.Background()
+
+				ancestors := append([]client.Object{
+					&keycloakv1beta1.KeycloakInstance{ObjectMeta: meta("kci")},
+					&keycloakv1beta1.KeycloakRealm{ObjectMeta: meta("realm")},
+				}, tc.parents...)
+				for _, obj := range ancestors {
+					setNotReady(t, h, obj)
+				}
+				require.NoError(t, h.client.Delete(ctx, gone.DeepCopyObject().(client.Object)))
+				require.NoError(t, h.client.Delete(ctx, tc.object))
+				h.reconcile(t, tc.newR(h), tc.object.GetName())
+
+				require.False(t, tc.exists(t, h))
+				require.Empty(t, fakeKC.deletes)
+			})
+		}
+	}
+}
+
+// setNotReady clears status.ready of obj in the fake client.
+func setNotReady(t *testing.T, h *reconcileHarness, obj client.Object) {
+	t.Helper()
+	ctx := context.Background()
+	got, ok := obj.DeepCopyObject().(client.Object)
+	require.True(t, ok)
+	require.NoError(t, h.client.Get(ctx, client.ObjectKeyFromObject(obj), got))
+	reflect.ValueOf(got).Elem().FieldByName("Status").FieldByName("Ready").SetBool(false)
+	require.NoError(t, h.client.Status().Update(ctx, got))
+}
+
+// TestReconcile_DeleteBehindMissingRoute pins that the 404 of an ingress that
+// has no route to Keycloak is not taken for Keycloak's answer.
+func TestReconcile_DeleteBehindMissingRoute(t *testing.T) {
 	for _, tc := range cleanupCases(t) {
 		t.Run(tc.name, func(t *testing.T) {
-			fakeKC := &cleanupKeycloak{}
-			h := tc.harness(t, fakeKC)
-			ctx := context.Background()
+			mux := http.NewServeMux() // answers "404 page not found", like Traefik
+			handleToken(mux)
+			h := newReconcileHarness(t, mux, append([]client.Object{tc.object}, tc.parents...)...)
 
-			require.NoError(t, h.client.Delete(ctx, &keycloakv1beta1.KeycloakInstance{
-				ObjectMeta: metav1.ObjectMeta{Name: "kci", Namespace: reconcileNamespace},
-			}))
-			require.NoError(t, h.client.Delete(ctx, tc.object))
+			require.NoError(t, h.client.Delete(context.Background(), tc.object))
 			h.reconcile(t, tc.newR(h), tc.object.GetName())
 
-			require.False(t, tc.exists(t, h))
-			require.Empty(t, fakeKC.deletes)
+			require.True(t, tc.exists(t, h))
+			_, reason := readyStatus(t, h, tc.object)
+			require.Equal(t, DeleteFailedReason, reason)
 		})
 	}
 }
@@ -318,4 +382,48 @@ func TestReconcile_DeleteRoleMappingWithoutServiceAccount(t *testing.T) {
 	require.NoError(t, h.client.Delete(context.Background(), mapping))
 	h.reconcile(t, &KeycloakRoleMappingReconciler{Client: h.client, Scheme: h.client.Scheme(), ClientManager: h.manager}, mapping.Name)
 	require.False(t, cleanupCase{object: mapping}.exists(t, h))
+}
+
+// TestReconcile_DeleteIdentityProviderWithTokenExchange pins that the
+// token-exchange policy is deleted along with its identity provider: a failure
+// keeps the finalizer, and a policy that is already gone does not.
+func TestReconcile_DeleteIdentityProviderWithTokenExchange(t *testing.T) {
+	const policyPath = realmAdmin + "/clients/rm-id/authz/resource-server/policy/policy-id"
+	const idpPath = realmAdmin + "/identity-provider/instances/github"
+
+	for name, tc := range map[string]struct {
+		policyStatus int
+		deleted      bool
+	}{
+		"policy deleted":      {policyStatus: http.StatusNoContent, deleted: true},
+		"policy already gone": {policyStatus: http.StatusNotFound, deleted: true},
+		"policy fails":        {policyStatus: http.StatusInternalServerError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			idp := &keycloakv1beta1.KeycloakIdentityProvider{
+				ObjectMeta: withFinalizer(metav1.ObjectMeta{Name: "github"}),
+				Spec:       keycloakv1beta1.KeycloakIdentityProviderSpec{RealmRef: &keycloakv1beta1.ResourceRef{Name: "realm"}, Alias: strPtr("github")},
+				Status:     keycloakv1beta1.KeycloakIdentityProviderStatus{TokenExchange: &keycloakv1beta1.IDPTokenExchangeStatus{PolicyID: "policy-id"}},
+			}
+			fakeKC := &cleanupKeycloak{gets: map[string]string{
+				realmAdmin + "/clients": `[{"id":"rm-id","clientId":"realm-management"}]`,
+			}}
+			mux := http.NewServeMux()
+			mux.Handle("/", fakeKC.handler())
+			mux.HandleFunc(policyPath, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.policyStatus) // Keycloak sends no body here
+			})
+			h := newReconcileHarness(t, mux, idp)
+
+			require.NoError(t, h.client.Delete(context.Background(), idp))
+			h.reconcile(t, &KeycloakIdentityProviderReconciler{Client: h.client, Scheme: h.client.Scheme(), ClientManager: h.manager}, idp.Name)
+
+			require.Equal(t, !tc.deleted, cleanupCase{object: idp}.exists(t, h))
+			if tc.deleted {
+				require.Equal(t, []string{idpPath}, fakeKC.deletes)
+			} else {
+				require.Empty(t, fakeKC.deletes, "the identity provider must outlive its policy")
+			}
+		})
+	}
 }

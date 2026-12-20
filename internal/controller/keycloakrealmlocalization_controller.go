@@ -56,8 +56,8 @@ func (r *KeycloakRealmLocalizationReconciler) Reconcile(ctx context.Context, req
 		if controllerutil.ContainsFinalizer(rl, FinalizerName) {
 			if ShouldPreserveResource(rl) {
 				log.Info("preserving realm localization in Keycloak due to annotation", "annotation", PreserveResourceAnnotation)
-			} else if err := r.deleteRealmLocalization(ctx, rl); !cleanupDone(ctx, controllerName, err) {
-				return r.updateStatus(ctx, rl, false, DeleteFailedReason, fmt.Sprintf("Failed to delete realm localization: %v", err), rl.Status.Locale)
+			} else if err := r.deleteRealmLocalization(ctx, rl); !finishCleanup(ctx, controllerName, err) {
+				return writeDeleteFailed(ctx, r.Client, rl, err)
 			}
 
 			controllerutil.RemoveFinalizer(rl, FinalizerName)

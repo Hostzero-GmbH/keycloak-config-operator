@@ -61,8 +61,8 @@ func (r *KeycloakGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			// Delete group from Keycloak unless preserve annotation is set
 			if ShouldPreserveResource(group) {
 				log.Info("preserving group in Keycloak due to annotation", "annotation", PreserveResourceAnnotation)
-			} else if err := r.deleteGroup(ctx, group); !cleanupDone(ctx, controllerName, err) {
-				return r.updateStatus(ctx, group, false, DeleteFailedReason, fmt.Sprintf("Failed to delete group: %v", err), "")
+			} else if err := r.deleteGroup(ctx, group); !finishCleanup(ctx, controllerName, err) {
+				return writeDeleteFailed(ctx, r.Client, group, err)
 			}
 
 			controllerutil.RemoveFinalizer(group, FinalizerName)

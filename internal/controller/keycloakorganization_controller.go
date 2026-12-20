@@ -65,8 +65,8 @@ func (r *KeycloakOrganizationReconciler) Reconcile(ctx context.Context, req ctrl
 			// Delete organization from Keycloak unless preserve annotation is set
 			if ShouldPreserveResource(org) {
 				log.Info("preserving organization in Keycloak due to annotation", "annotation", PreserveResourceAnnotation)
-			} else if err := r.deleteOrganization(ctx, org); !cleanupDone(ctx, controllerName, err) {
-				return r.updateStatus(ctx, org, false, DeleteFailedReason, fmt.Sprintf("Failed to delete organization: %v", err), "")
+			} else if err := r.deleteOrganization(ctx, org); !finishCleanup(ctx, controllerName, err) {
+				return writeDeleteFailed(ctx, r.Client, org, err)
 			}
 
 			controllerutil.RemoveFinalizer(org, FinalizerName)

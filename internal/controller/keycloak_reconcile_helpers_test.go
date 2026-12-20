@@ -71,6 +71,7 @@ func newReconcileHarness(t *testing.T, keycloakHandler http.Handler, objs ...cli
 			WithScheme(scheme).
 			WithObjects(append(base, objs...)...).
 			WithStatusSubresource(
+				&keycloakv1beta1.KeycloakInstance{},
 				&keycloakv1beta1.KeycloakGroup{},
 				&keycloakv1beta1.KeycloakClientScope{},
 				&keycloakv1beta1.KeycloakProtocolMapper{},

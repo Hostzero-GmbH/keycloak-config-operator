@@ -50,7 +50,7 @@ func TestFindExistingGroupID(t *testing.T) {
 	}
 
 	_, err = findExistingGroupID(context.Background(), kc, "test", "/missing")
-	if err == nil || !strings.Contains(err.Error(), `group "/missing" not found in realm "test"`) {
+	if !keycloak.IsNotFound(err) || !strings.Contains(err.Error(), `group "/missing" in realm "test"`) {
 		t.Fatalf("got error %v; want a not-found error", err)
 	}
 

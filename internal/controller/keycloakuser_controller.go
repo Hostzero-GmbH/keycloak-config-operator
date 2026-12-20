@@ -66,8 +66,8 @@ func (r *KeycloakUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			// Delete user from Keycloak unless preserve annotation is set
 			if ShouldPreserveResource(user) {
 				log.Info("preserving user in Keycloak due to annotation", "annotation", PreserveResourceAnnotation)
-			} else if err := r.deleteUser(ctx, user); !cleanupDone(ctx, controllerName, err) {
-				return r.updateStatus(ctx, user, false, DeleteFailedReason, fmt.Sprintf("Failed to delete user: %v", err), "", user.Status.IsServiceAccount, user.Status.ClientID)
+			} else if err := r.deleteUser(ctx, user); !finishCleanup(ctx, controllerName, err) {
+				return writeDeleteFailed(ctx, r.Client, user, err)
 			}
 
 			controllerutil.RemoveFinalizer(user, FinalizerName)

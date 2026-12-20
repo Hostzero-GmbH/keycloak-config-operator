@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -352,14 +351,14 @@ func mergeSmtpCredentials(definition json.RawMessage, user, password string) jso
 func getKeycloakClientForInstance(ctx context.Context, c client.Client, clientManager *keycloak.ClientManager, key types.NamespacedName) (*keycloak.Client, string, error) {
 	instance := &keycloakv1beta1.KeycloakInstance{}
 	if err := c.Get(ctx, key, instance); err != nil {
-		return nil, "", fmt.Errorf("failed to get KeycloakInstance %s: %w", key, err)
-	}
-	if !instance.Status.Ready {
-		return nil, "", fmt.Errorf("KeycloakInstance %s is not ready", key)
+		return nil, "", instanceError(fmt.Errorf("failed to get KeycloakInstance %s: %w", key, err))
 	}
 	cfg, err := GetKeycloakConfigFromInstance(ctx, c, instance)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to get Keycloak config from KeycloakInstance %s: %w", key, err)
+		return nil, "", instanceError(fmt.Errorf("failed to get Keycloak config from KeycloakInstance %s: %w", key, err))
+	}
+	if !instance.Status.Ready {
+		return nil, "", fmt.Errorf("KeycloakInstance %s is not ready", key)
 	}
 	kc := clientManager.GetOrCreateClient(key.String(), cfg)
 	if kc == nil {
@@ -375,14 +374,35 @@ func namespaceAllowed(allowed *[]string, namespace string) bool {
 	return allowed == nil || slices.Contains(*allowed, namespace)
 }
 
-// errNotAllowed marks a reference that spec.allowedNamespaces rejects.
-var errNotAllowed = errors.New("not allowed")
+// notAllowedError is a reference that spec.allowedNamespaces rejects.
+type notAllowedError struct {
+	namespace string
+	target    string
+}
+
+func (e *notAllowedError) Error() string {
+	return fmt.Sprintf("namespace %s is not allowed to reference %s (spec.allowedNamespaces)", e.namespace, e.target)
+}
+
+// instanceGoneError says that a Keycloak instance, or a Secret or ConfigMap it
+// needs, no longer exists in Kubernetes.
+type instanceGoneError struct{ error }
+
+func (e *instanceGoneError) Unwrap() error { return e.error }
+
+// instanceError turns err into an instanceGoneError if something was not found.
+func instanceError(err error) error {
+	if apierrors.IsNotFound(err) {
+		return &instanceGoneError{err}
+	}
+	return err
+}
 
 // checkClusterInstanceAccess rejects a reference from namespace to a
 // ClusterKeycloakInstance whose spec.allowedNamespaces does not list it.
 func checkClusterInstanceAccess(instance *keycloakv1beta1.ClusterKeycloakInstance, namespace string) error {
 	if !namespaceAllowed(instance.Spec.AllowedNamespaces, namespace) {
-		return fmt.Errorf("namespace %s is %w to reference ClusterKeycloakInstance %s (spec.allowedNamespaces)", namespace, errNotAllowed, instance.Name)
+		return &notAllowedError{namespace: namespace, target: "ClusterKeycloakInstance " + instance.Name}
 	}
 	return nil
 }
@@ -395,19 +415,19 @@ func checkClusterInstanceAccess(instance *keycloakv1beta1.ClusterKeycloakInstanc
 func getKeycloakClientForClusterInstance(ctx context.Context, c client.Client, clientManager *keycloak.ClientManager, name, namespace string) (*keycloak.Client, string, error) {
 	instance := &keycloakv1beta1.ClusterKeycloakInstance{}
 	if err := c.Get(ctx, types.NamespacedName{Name: name}, instance); err != nil {
-		return nil, "", fmt.Errorf("failed to get ClusterKeycloakInstance %s: %w", name, err)
+		return nil, "", instanceError(fmt.Errorf("failed to get ClusterKeycloakInstance %s: %w", name, err))
 	}
 	if namespace != "" {
 		if err := checkClusterInstanceAccess(instance, namespace); err != nil {
 			return nil, "", err
 		}
 	}
-	if !instance.Status.Ready {
-		return nil, "", fmt.Errorf("ClusterKeycloakInstance %s is not ready", name)
-	}
 	cfg, err := GetKeycloakConfigFromClusterInstance(ctx, c, instance)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to get Keycloak config from ClusterKeycloakInstance %s: %w", name, err)
+		return nil, "", instanceError(fmt.Errorf("failed to get Keycloak config from ClusterKeycloakInstance %s: %w", name, err))
+	}
+	if !instance.Status.Ready {
+		return nil, "", fmt.Errorf("ClusterKeycloakInstance %s is not ready", name)
 	}
 	kc := clientManager.GetOrCreateClient(clusterInstanceKey(name), cfg)
 	if kc == nil {
@@ -480,6 +500,10 @@ func (res *RealmResolution) RecordIn(instance **keycloakv1beta1.InstanceRef, rea
 // spec.allowedNamespaces of a ClusterKeycloakRealm or ClusterKeycloakInstance
 // is enforced for every kind. namespace is the namespace of the resource
 // carrying the reference.
+//
+// Whether the instance is gone is checked before whether anything is ready, here
+// and in the callers that go through another parent first. Once it is gone,
+// nothing below it is ready, and a deletion would wait for that forever.
 func ResolveRealm(ctx context.Context, c client.Client, clientManager *keycloak.ClientManager, namespace string, realmRef *keycloakv1beta1.ResourceRef, clusterRealmRef *keycloakv1beta1.ClusterResourceRef) (*RealmResolution, error) {
 	if clusterRealmRef != nil {
 		clusterRealm := &keycloakv1beta1.ClusterKeycloakRealm{}
@@ -490,10 +514,7 @@ func ResolveRealm(ctx context.Context, c client.Client, clientManager *keycloak.
 			return nil, fmt.Errorf("failed to get ClusterKeycloakRealm %s: %w", clusterRealmRef.Name, err)
 		}
 		if !namespaceAllowed(clusterRealm.Spec.AllowedNamespaces, namespace) {
-			return nil, fmt.Errorf("namespace %s is %w to reference ClusterKeycloakRealm %s (spec.allowedNamespaces)", namespace, errNotAllowed, clusterRealmRef.Name)
-		}
-		if !clusterRealm.Status.Ready || clusterRealm.Status.RealmName == "" {
-			return nil, fmt.Errorf("ClusterKeycloakRealm %s is not ready", clusterRealmRef.Name)
+			return nil, &notAllowedError{namespace: namespace, target: "ClusterKeycloakRealm " + clusterRealmRef.Name}
 		}
 
 		var kc *keycloak.Client
@@ -513,6 +534,9 @@ func ResolveRealm(ctx context.Context, c client.Client, clientManager *keycloak.
 		if err != nil {
 			return nil, err
 		}
+		if !clusterRealm.Status.Ready || clusterRealm.Status.RealmName == "" {
+			return nil, fmt.Errorf("ClusterKeycloakRealm %s is not ready", clusterRealmRef.Name)
+		}
 		return &RealmResolution{Client: kc, RealmName: clusterRealm.Status.RealmName, Version: version, ClusterRealm: clusterRealm}, nil
 	}
 
@@ -527,9 +551,6 @@ func ResolveRealm(ctx context.Context, c client.Client, clientManager *keycloak.
 			return nil, fmt.Errorf("KeycloakRealm %s not found: %w", realmKey, err)
 		}
 		return nil, fmt.Errorf("failed to get KeycloakRealm %s: %w", realmKey, err)
-	}
-	if !realm.Status.Ready || realm.Status.RealmName == "" {
-		return nil, fmt.Errorf("KeycloakRealm %s is not ready", realmKey)
 	}
 
 	var kc *keycloak.Client
@@ -548,6 +569,9 @@ func ResolveRealm(ctx context.Context, c client.Client, clientManager *keycloak.
 	}
 	if err != nil {
 		return nil, err
+	}
+	if !realm.Status.Ready || realm.Status.RealmName == "" {
+		return nil, fmt.Errorf("KeycloakRealm %s is not ready", realmKey)
 	}
 	return &RealmResolution{Client: kc, RealmName: realm.Status.RealmName, Version: version, Realm: realm}, nil
 }

@@ -58,8 +58,8 @@ func (r *KeycloakClientScopeReconciler) Reconcile(ctx context.Context, req ctrl.
 			// Delete client scope from Keycloak unless preserve annotation is set
 			if ShouldPreserveResource(clientScope) {
 				log.Info("preserving client scope in Keycloak due to annotation", "annotation", PreserveResourceAnnotation)
-			} else if err := r.deleteClientScope(ctx, clientScope); !cleanupDone(ctx, controllerName, err) {
-				return r.updateStatus(ctx, clientScope, false, DeleteFailedReason, fmt.Sprintf("Failed to delete client scope: %v", err), "")
+			} else if err := r.deleteClientScope(ctx, clientScope); !finishCleanup(ctx, controllerName, err) {
+				return writeDeleteFailed(ctx, r.Client, clientScope, err)
 			}
 
 			controllerutil.RemoveFinalizer(clientScope, FinalizerName)

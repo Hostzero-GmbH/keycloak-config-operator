@@ -79,8 +79,8 @@ func (r *KeycloakComponentReconciler) Reconcile(ctx context.Context, req ctrl.Re
 			// Delete component from Keycloak unless preserve annotation is set
 			if ShouldPreserveResource(component) {
 				log.Info("preserving component in Keycloak due to annotation", "annotation", PreserveResourceAnnotation)
-			} else if err := r.deleteComponent(ctx, component); !cleanupDone(ctx, controllerName, err) {
-				return r.updateStatus(ctx, component, false, DeleteFailedReason, fmt.Sprintf("Failed to delete component: %v", err), "", component.Status.ComponentName, component.Status.ProviderType)
+			} else if err := r.deleteComponent(ctx, component); !finishCleanup(ctx, controllerName, err) {
+				return writeDeleteFailed(ctx, r.Client, component, err)
 			}
 
 			controllerutil.RemoveFinalizer(component, FinalizerName)

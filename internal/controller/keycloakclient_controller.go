@@ -65,8 +65,8 @@ func (r *KeycloakClientReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			// Delete client from Keycloak unless preserve annotation is set
 			if ShouldPreserveResource(kcClient) {
 				log.Info("preserving client in Keycloak due to annotation", "annotation", PreserveResourceAnnotation)
-			} else if err := r.deleteClient(ctx, kcClient); !cleanupDone(ctx, controllerName, err) {
-				return r.updateStatus(ctx, kcClient, false, DeleteFailedReason, fmt.Sprintf("Failed to delete client: %v", err), kcClient.Status.ClientUUID, kcClient.Status.Instance, kcClient.Status.Realm)
+			} else if err := r.deleteClient(ctx, kcClient); !finishCleanup(ctx, controllerName, err) {
+				return writeDeleteFailed(ctx, r.Client, kcClient, err)
 			}
 
 			// Remove finalizer
