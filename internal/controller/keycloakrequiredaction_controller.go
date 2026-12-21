@@ -112,6 +112,8 @@ func (r *KeycloakRequiredActionReconciler) Reconcile(ctx context.Context, req ct
 		return r.updateStatus(ctx, ra, false, "ConfigSecretError", err.Error(), alias)
 	}
 
+	resourcePath := fmt.Sprintf("/admin/realms/%s/authentication/required-actions/%s", realmName, alias)
+
 	// Check if the required action already exists
 	existing, err := kc.GetRequiredAction(ctx, realmName, alias)
 	if err != nil && !keycloak.IsNotFound(err) {
@@ -138,6 +140,9 @@ func (r *KeycloakRequiredActionReconciler) Reconcile(ctx context.Context, req ct
 			RecordError(controllerName, "keycloak_api_error")
 			return r.updateStatus(ctx, ra, false, "RegisterFailed", fmt.Sprintf("Failed to register required action: %v", err), "")
 		}
+		if err := recordResourcePath(ctx, r.Client, ra, &ra.Status.ResourcePath, resourcePath); err != nil {
+			return ctrl.Result{}, err
+		}
 
 		// Now update it with the full definition
 		if err := kc.UpdateRequiredAction(ctx, realmName, alias, definition); err != nil {
@@ -146,6 +151,10 @@ func (r *KeycloakRequiredActionReconciler) Reconcile(ctx context.Context, req ct
 		}
 		log.Info("required action registered and configured", "alias", alias)
 	} else {
+		if err := recordResourcePath(ctx, r.Client, ra, &ra.Status.ResourcePath, resourcePath); err != nil {
+			return ctrl.Result{}, err
+		}
+
 		// Required action exists -- update it only when it actually drifted.
 		// Every PUT produces a Keycloak admin event, so an unconditional write
 		// floods admin_event_entity for actions that never change.
@@ -166,11 +175,15 @@ func (r *KeycloakRequiredActionReconciler) Reconcile(ctx context.Context, req ct
 		}
 	}
 
-	ra.Status.ResourcePath = fmt.Sprintf("/admin/realms/%s/authentication/required-actions/%s", realmName, alias)
 	return r.updateStatus(ctx, ra, true, "Ready", "Required action synchronized", alias)
 }
 
 func (r *KeycloakRequiredActionReconciler) deleteRequiredAction(ctx context.Context, ra *keycloakv1beta1.KeycloakRequiredAction) error {
+	if ra.Status.ResourcePath == "" {
+		log.FromContext(ctx).Info("required action never synchronized, leaving Keycloak unchanged")
+		return nil
+	}
+
 	kc, realmName, err := r.getKeycloakClientAndRealm(ctx, ra)
 	if err != nil {
 		return err

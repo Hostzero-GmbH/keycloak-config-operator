@@ -175,14 +175,16 @@ func (r *KeycloakRoleMappingReconciler) Reconcile(ctx context.Context, req ctrl.
 		log.V(1).Info("role mapping already in sync, skipping", "subject", subjectType, "subjectID", subjectID, "role", roleName, "roleType", roleType)
 	}
 
-	// Update status with resource path
+	// The mapping exists now, applied above or found
 	var resourcePath string
 	if subjectType == "user" {
 		resourcePath = fmt.Sprintf("/admin/realms/%s/users/%s/role-mappings", realmName, subjectID)
 	} else {
 		resourcePath = fmt.Sprintf("/admin/realms/%s/groups/%s/role-mappings", realmName, subjectID)
 	}
-	mapping.Status.ResourcePath = resourcePath
+	if err := recordResourcePath(ctx, r.Client, mapping, &mapping.Status.ResourcePath, resourcePath); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	return r.updateStatus(ctx, mapping, true, "Ready", "Role mapping applied", subjectType, subjectID, roleName, roleType)
 }
@@ -398,6 +400,11 @@ func (r *KeycloakRoleMappingReconciler) resolveServiceAccountSubject(ctx context
 }
 
 func (r *KeycloakRoleMappingReconciler) removeRoleMapping(ctx context.Context, mapping *keycloakv1beta1.KeycloakRoleMapping) error {
+	if mapping.Status.ResourcePath == "" {
+		log.FromContext(ctx).Info("role mapping never synchronized, leaving Keycloak unchanged")
+		return nil
+	}
+
 	// Resolve the subject
 	subjectType, subjectID, realmName, kc, err := r.resolveSubject(ctx, mapping)
 	if err != nil {

@@ -143,6 +143,8 @@ func (r *ClusterKeycloakRealmReconciler) Reconcile(ctx context.Context, req ctrl
 	// so a hash mismatch against the last applied definition forces the PUT (#143).
 	desiredHash := definitionHash(definition)
 
+	resourcePath := fmt.Sprintf("/admin/realms/%s", realmName)
+
 	// Check if realm exists. Only a 404 says it does not; any other error leaves
 	// that open, and the realm is not created on a guess.
 	currentRaw, err := kc.GetRealmRaw(ctx, realmName)
@@ -159,8 +161,14 @@ func (r *ClusterKeycloakRealmReconciler) Reconcile(ctx context.Context, req ctrl
 		}
 		realm.Status.LastAppliedDefinitionHash = desiredHash
 		log.Info("realm created successfully", "realm", realmName)
+		if err := recordResourcePath(ctx, r.Client, realm, &realm.Status.ResourcePath, resourcePath); err != nil {
+			return ctrl.Result{}, err
+		}
 	} else {
 		// Realm exists — check if update is needed
+		if err := recordResourcePath(ctx, r.Client, realm, &realm.Status.ResourcePath, resourcePath); err != nil {
+			return ctrl.Result{}, err
+		}
 		definition = mergeIDIntoDefinition(definition, idFromRaw(currentRaw))
 		definition = preserveRealmFieldsResetOnUpdate(definition, currentRaw)
 
@@ -185,7 +193,6 @@ func (r *ClusterKeycloakRealmReconciler) Reconcile(ctx context.Context, req ctrl
 	}
 
 	// Update status
-	realm.Status.ResourcePath = fmt.Sprintf("/admin/realms/%s", realmName)
 	return r.updateStatus(ctx, realm, true, "Ready", "Realm synchronized", instanceRef)
 }
 
@@ -206,6 +213,11 @@ func (r *ClusterKeycloakRealmReconciler) getKeycloakClient(ctx context.Context, 
 }
 
 func (r *ClusterKeycloakRealmReconciler) deleteRealm(ctx context.Context, realm *keycloakv1beta1.ClusterKeycloakRealm) error {
+	if realm.Status.ResourcePath == "" {
+		log.FromContext(ctx).Info("realm never synchronized, leaving Keycloak unchanged")
+		return nil
+	}
+
 	kc, _, err := r.getKeycloakClient(ctx, realm)
 	if err != nil {
 		return err

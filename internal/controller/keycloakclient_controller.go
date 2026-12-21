@@ -198,9 +198,15 @@ func (r *KeycloakClientReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			return r.updateStatus(ctx, kcClient, false, "CreateFailed", fmt.Sprintf("Failed to create client: %v", err), "", instanceRef, realmRef)
 		}
 		log.Info("client created successfully", "clientId", clientDef.ClientID, "uuid", clientUUID)
+		if err := recordResourcePath(ctx, r.Client, kcClient, &kcClient.Status.ResourcePath, fmt.Sprintf("/admin/realms/%s/clients/%s", realmName, clientUUID)); err != nil {
+			return ctrl.Result{}, err
+		}
 	} else {
 		// Client exists — check if update is needed
 		clientUUID = *existingClient.ID
+		if err := recordResourcePath(ctx, r.Client, kcClient, &kcClient.Status.ResourcePath, fmt.Sprintf("/admin/realms/%s/clients/%s", realmName, clientUUID)); err != nil {
+			return ctrl.Result{}, err
+		}
 		definition = mergeIDIntoDefinition(definition, existingClient.ID)
 
 		// Fetch current state from Keycloak for drift detection
@@ -244,7 +250,6 @@ func (r *KeycloakClientReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	// Update status
-	kcClient.Status.ResourcePath = fmt.Sprintf("/admin/realms/%s/clients/%s", realmName, clientUUID)
 	return r.updateStatus(ctx, kcClient, true, "Ready", "Client synchronized", clientUUID, instanceRef, realmRef)
 }
 
@@ -550,6 +555,11 @@ func extractStringSliceFromDefinition(definition []byte, field string) ([]string
 }
 
 func (r *KeycloakClientReconciler) deleteClient(ctx context.Context, kcClient *keycloakv1beta1.KeycloakClient) error {
+	if kcClient.Status.ResourcePath == "" {
+		log.FromContext(ctx).Info("client never synchronized, leaving Keycloak unchanged")
+		return nil
+	}
+
 	kc, realmName, _, _, err := r.getKeycloakClientAndRealm(ctx, kcClient)
 	if err != nil {
 		return err

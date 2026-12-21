@@ -77,6 +77,7 @@ func newReconcileHarness(t *testing.T, keycloakHandler http.Handler, objs ...cli
 				&keycloakv1beta1.KeycloakProtocolMapper{},
 				&keycloakv1beta1.KeycloakOrganization{},
 				&keycloakv1beta1.KeycloakRealm{},
+				&keycloakv1beta1.ClusterKeycloakRealm{},
 				&keycloakv1beta1.KeycloakClient{},
 				&keycloakv1beta1.KeycloakRole{},
 				&keycloakv1beta1.KeycloakUser{},
