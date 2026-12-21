@@ -505,6 +505,27 @@ func (res *RealmResolution) RecordIn(instance **keycloakv1beta1.InstanceRef, rea
 // and in the callers that go through another parent first. Once it is gone,
 // nothing below it is ready, and a deletion would wait for that forever.
 func ResolveRealm(ctx context.Context, c client.Client, clientManager *keycloak.ClientManager, namespace string, realmRef *keycloakv1beta1.ResourceRef, clusterRealmRef *keycloakv1beta1.ClusterResourceRef) (*RealmResolution, error) {
+	return resolveRealm(ctx, c, clientManager, namespace, realmRef, clusterRealmRef, true)
+}
+
+// ResolveRealmFor is ResolveRealm on behalf of obj, the resource being
+// reconciled. While obj is being deleted, its realm does not have to be ready:
+// the realm name in the realm's status is enough to find the object, and a realm
+// that is broken for a reason of its own must not hold up the deletion. The
+// instance still has to be ready, because without Keycloak nothing can be
+// deleted.
+func ResolveRealmFor(ctx context.Context, c client.Client, clientManager *keycloak.ClientManager, obj client.Object, namespace string, realmRef *keycloakv1beta1.ResourceRef, clusterRealmRef *keycloakv1beta1.ClusterResourceRef) (*RealmResolution, error) {
+	return resolveRealm(ctx, c, clientManager, namespace, realmRef, clusterRealmRef, !beingDeleted(obj))
+}
+
+// beingDeleted reports whether obj was deleted and only waits for its cleanup in
+// Keycloak. For that, the stored name or ID of a parent is enough; the parent
+// does not have to be ready.
+func beingDeleted(obj client.Object) bool {
+	return !obj.GetDeletionTimestamp().IsZero()
+}
+
+func resolveRealm(ctx context.Context, c client.Client, clientManager *keycloak.ClientManager, namespace string, realmRef *keycloakv1beta1.ResourceRef, clusterRealmRef *keycloakv1beta1.ClusterResourceRef, requireReady bool) (*RealmResolution, error) {
 	if clusterRealmRef != nil {
 		clusterRealm := &keycloakv1beta1.ClusterKeycloakRealm{}
 		if err := c.Get(ctx, types.NamespacedName{Name: clusterRealmRef.Name}, clusterRealm); err != nil {
@@ -534,7 +555,7 @@ func ResolveRealm(ctx context.Context, c client.Client, clientManager *keycloak.
 		if err != nil {
 			return nil, err
 		}
-		if !clusterRealm.Status.Ready || clusterRealm.Status.RealmName == "" {
+		if (requireReady && !clusterRealm.Status.Ready) || clusterRealm.Status.RealmName == "" {
 			return nil, fmt.Errorf("ClusterKeycloakRealm %s is not ready", clusterRealmRef.Name)
 		}
 		return &RealmResolution{Client: kc, RealmName: clusterRealm.Status.RealmName, Version: version, ClusterRealm: clusterRealm}, nil
@@ -570,7 +591,7 @@ func ResolveRealm(ctx context.Context, c client.Client, clientManager *keycloak.
 	if err != nil {
 		return nil, err
 	}
-	if !realm.Status.Ready || realm.Status.RealmName == "" {
+	if (requireReady && !realm.Status.Ready) || realm.Status.RealmName == "" {
 		return nil, fmt.Errorf("KeycloakRealm %s is not ready", realmKey)
 	}
 	return &RealmResolution{Client: kc, RealmName: realm.Status.RealmName, Version: version, Realm: realm}, nil
@@ -579,9 +600,9 @@ func ResolveRealm(ctx context.Context, c client.Client, clientManager *keycloak.
 // ResolveRealmForIDP resolves the realm of a KeycloakIdentityProvider,
 // following its realmRef or clusterRealmRef. This is the shared resolver used
 // by both the KeycloakIdentityProvider and KeycloakIdentityProviderMapper
-// controllers.
-func ResolveRealmForIDP(ctx context.Context, c client.Client, clientManager *keycloak.ClientManager, idp *keycloakv1beta1.KeycloakIdentityProvider) (*RealmResolution, error) {
-	return ResolveRealm(ctx, c, clientManager, idp.Namespace, idp.Spec.RealmRef, idp.Spec.ClusterRealmRef)
+// controllers. obj is the resource being reconciled, see ResolveRealmFor.
+func ResolveRealmForIDP(ctx context.Context, c client.Client, clientManager *keycloak.ClientManager, obj client.Object, idp *keycloakv1beta1.KeycloakIdentityProvider) (*RealmResolution, error) {
+	return ResolveRealmFor(ctx, c, clientManager, obj, idp.Namespace, idp.Spec.RealmRef, idp.Spec.ClusterRealmRef)
 }
 
 // mergeDefinitionConfig merges secretData into definition.config. If the

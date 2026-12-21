@@ -200,7 +200,7 @@ func (r *KeycloakRealmLocalizationReconciler) deleteRealmLocalization(ctx contex
 }
 
 func (r *KeycloakRealmLocalizationReconciler) getKeycloakClientAndRealm(ctx context.Context, rl *keycloakv1beta1.KeycloakRealmLocalization) (*keycloak.Client, string, error) {
-	res, err := ResolveRealm(ctx, r.Client, r.ClientManager, rl.Namespace, rl.Spec.RealmRef, rl.Spec.ClusterRealmRef)
+	res, err := ResolveRealmFor(ctx, r.Client, r.ClientManager, rl, rl.Namespace, rl.Spec.RealmRef, rl.Spec.ClusterRealmRef)
 	if err != nil {
 		return nil, "", err
 	}

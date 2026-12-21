@@ -305,7 +305,7 @@ func (r *KeycloakRoleReconciler) getKeycloakClientAndRealm(ctx context.Context, 
 		return r.getKeycloakClientAndRealmFromClient(ctx, role)
 	}
 
-	res, err := ResolveRealm(ctx, r.Client, r.ClientManager, role.Namespace, role.Spec.RealmRef, role.Spec.ClusterRealmRef)
+	res, err := ResolveRealmFor(ctx, r.Client, r.ClientManager, role, role.Namespace, role.Spec.RealmRef, role.Spec.ClusterRealmRef)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -326,15 +326,17 @@ func (r *KeycloakRoleReconciler) getKeycloakClientAndRealmFromClient(ctx context
 		return nil, "", "", fmt.Errorf("failed to get KeycloakClient %s: %w", clientKey, err)
 	}
 
-	if kcClient.Status.ClientUUID == "" {
+	// A deletion uses the client ID in the role's own status. The client drops
+	// its UUID from the status when it fails to reconcile.
+	if kcClient.Status.ClientUUID == "" && !beingDeleted(role) {
 		return nil, "", "", fmt.Errorf("KeycloakClient %s has no clientUUID", clientKey)
 	}
 
-	res, err := ResolveRealm(ctx, r.Client, r.ClientManager, kcClient.Namespace, kcClient.Spec.RealmRef, kcClient.Spec.ClusterRealmRef)
+	res, err := ResolveRealmFor(ctx, r.Client, r.ClientManager, role, kcClient.Namespace, kcClient.Spec.RealmRef, kcClient.Spec.ClusterRealmRef)
 	if err != nil {
 		return nil, "", "", err
 	}
-	if !kcClient.Status.Ready {
+	if !kcClient.Status.Ready && !beingDeleted(role) {
 		return nil, "", "", fmt.Errorf("KeycloakClient %s is not ready", clientKey)
 	}
 	res.RecordIn(&role.Status.Instance, &role.Status.Realm)

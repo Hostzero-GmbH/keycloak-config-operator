@@ -157,7 +157,7 @@ func (r *KeycloakClientScopeReconciler) Reconcile(ctx context.Context, req ctrl.
 }
 
 func (r *KeycloakClientScopeReconciler) getKeycloakClientAndRealm(ctx context.Context, clientScope *keycloakv1beta1.KeycloakClientScope) (*keycloak.Client, string, error) {
-	res, err := ResolveRealm(ctx, r.Client, r.ClientManager, clientScope.Namespace, clientScope.Spec.RealmRef, clientScope.Spec.ClusterRealmRef)
+	res, err := ResolveRealmFor(ctx, r.Client, r.ClientManager, clientScope, clientScope.Namespace, clientScope.Spec.RealmRef, clientScope.Spec.ClusterRealmRef)
 	if err != nil {
 		return nil, "", err
 	}

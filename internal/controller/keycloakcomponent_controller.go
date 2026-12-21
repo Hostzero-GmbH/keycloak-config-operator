@@ -388,7 +388,7 @@ func (r *KeycloakComponentReconciler) resolveRealm(ctx context.Context, componen
 		return nil, err
 	}
 
-	res, err := ResolveRealm(ctx, r.Client, r.ClientManager, owner.Namespace, owner.Spec.RealmRef, owner.Spec.ClusterRealmRef)
+	res, err := ResolveRealmFor(ctx, r.Client, r.ClientManager, component, owner.Namespace, owner.Spec.RealmRef, owner.Spec.ClusterRealmRef)
 	if err != nil {
 		return nil, err
 	}

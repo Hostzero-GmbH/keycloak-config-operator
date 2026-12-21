@@ -186,7 +186,7 @@ func (r *KeycloakRequiredActionReconciler) deleteRequiredAction(ctx context.Cont
 }
 
 func (r *KeycloakRequiredActionReconciler) getKeycloakClientAndRealm(ctx context.Context, ra *keycloakv1beta1.KeycloakRequiredAction) (*keycloak.Client, string, error) {
-	res, err := ResolveRealm(ctx, r.Client, r.ClientManager, ra.Namespace, ra.Spec.RealmRef, ra.Spec.ClusterRealmRef)
+	res, err := ResolveRealmFor(ctx, r.Client, r.ClientManager, ra, ra.Namespace, ra.Spec.RealmRef, ra.Spec.ClusterRealmRef)
 	if err != nil {
 		return nil, "", err
 	}

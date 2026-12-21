@@ -212,16 +212,18 @@ func (r *KeycloakProtocolMapperReconciler) getFromClient(ctx context.Context, ma
 		return nil, "", "", "", fmt.Errorf("failed to get KeycloakClient %s: %w", clientName, err)
 	}
 
-	if kcClient.Status.ClientUUID == "" {
+	// A deletion uses the parent ID in the mapper's own status. The client drops
+	// its UUID from the status when it fails to reconcile.
+	if kcClient.Status.ClientUUID == "" && !beingDeleted(mapper) {
 		return nil, "", "", "", fmt.Errorf("KeycloakClient %s has no clientUUID", clientName)
 	}
 
 	// Get realm from client
-	res, err := ResolveRealm(ctx, r.Client, r.ClientManager, kcClient.Namespace, kcClient.Spec.RealmRef, kcClient.Spec.ClusterRealmRef)
+	res, err := ResolveRealmFor(ctx, r.Client, r.ClientManager, mapper, kcClient.Namespace, kcClient.Spec.RealmRef, kcClient.Spec.ClusterRealmRef)
 	if err != nil {
 		return nil, "", "", "", err
 	}
-	if !kcClient.Status.Ready {
+	if !kcClient.Status.Ready && !beingDeleted(mapper) {
 		return nil, "", "", "", fmt.Errorf("KeycloakClient %s is not ready", clientName)
 	}
 	res.RecordIn(&mapper.Status.Instance, &mapper.Status.Realm)
@@ -247,11 +249,11 @@ func (r *KeycloakProtocolMapperReconciler) getFromClientScope(ctx context.Contex
 	}
 
 	// Get realm from scope
-	res, err := ResolveRealm(ctx, r.Client, r.ClientManager, scope.Namespace, scope.Spec.RealmRef, scope.Spec.ClusterRealmRef)
+	res, err := ResolveRealmFor(ctx, r.Client, r.ClientManager, mapper, scope.Namespace, scope.Spec.RealmRef, scope.Spec.ClusterRealmRef)
 	if err != nil {
 		return nil, "", "", "", err
 	}
-	if !scope.Status.Ready {
+	if !scope.Status.Ready && !beingDeleted(mapper) {
 		return nil, "", "", "", fmt.Errorf("KeycloakClientScope %s is not ready", scopeName)
 	}
 	res.RecordIn(&mapper.Status.Instance, &mapper.Status.Realm)
