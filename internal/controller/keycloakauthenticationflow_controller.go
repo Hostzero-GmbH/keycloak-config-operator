@@ -905,7 +905,7 @@ func (r *KeycloakAuthenticationFlowReconciler) deleteFlow(ctx context.Context, f
 }
 
 func (r *KeycloakAuthenticationFlowReconciler) getKeycloakClientAndRealm(ctx context.Context, flow *keycloakv1beta1.KeycloakAuthenticationFlow) (*keycloak.Client, string, error) {
-	res, err := ResolveRealm(ctx, r.Client, r.ClientManager, flow.Namespace, flow.Spec.RealmRef, flow.Spec.ClusterRealmRef)
+	res, err := ResolveRealmFor(ctx, r.Client, r.ClientManager, flow, flow.Namespace, flow.Spec.RealmRef, flow.Spec.ClusterRealmRef)
 	if err != nil {
 		return nil, "", err
 	}

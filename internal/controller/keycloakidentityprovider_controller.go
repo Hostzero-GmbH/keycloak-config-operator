@@ -252,7 +252,7 @@ func (r *KeycloakIdentityProviderReconciler) Reconcile(ctx context.Context, req 
 }
 
 func (r *KeycloakIdentityProviderReconciler) getKeycloakClientAndRealm(ctx context.Context, idp *keycloakv1beta1.KeycloakIdentityProvider) (*keycloak.Client, string, error) {
-	res, err := ResolveRealmForIDP(ctx, r.Client, r.ClientManager, idp)
+	res, err := ResolveRealmForIDP(ctx, r.Client, r.ClientManager, idp, idp)
 	if err != nil {
 		return nil, "", err
 	}

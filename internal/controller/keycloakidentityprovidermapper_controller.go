@@ -187,7 +187,7 @@ func identityProviderMapperDrifted(desired json.RawMessage, current *keycloak.Id
 }
 
 // getKeycloakClientAndParent loads the parent KeycloakIdentityProvider, ensures
-// it is Ready, and resolves the Keycloak admin client, realm name, and IdP
+// it is Ready (unless the mapper is being deleted), and resolves the Keycloak admin client, realm name, and IdP
 // alias used to address mappers under that IdP.
 func (r *KeycloakIdentityProviderMapperReconciler) getKeycloakClientAndParent(ctx context.Context, mapper *keycloakv1beta1.KeycloakIdentityProviderMapper) (*keycloak.Client, string, string, error) {
 	idpKey := types.NamespacedName{
@@ -205,11 +205,11 @@ func (r *KeycloakIdentityProviderMapperReconciler) getKeycloakClientAndParent(ct
 		return nil, "", "", fmt.Errorf("KeycloakIdentityProvider %s has no resolved alias yet", idpKey)
 	}
 
-	res, err := ResolveRealmForIDP(ctx, r.Client, r.ClientManager, idp)
+	res, err := ResolveRealmForIDP(ctx, r.Client, r.ClientManager, mapper, idp)
 	if err != nil {
 		return nil, "", "", err
 	}
-	if !idp.Status.Ready {
+	if !idp.Status.Ready && !beingDeleted(mapper) {
 		return nil, "", "", fmt.Errorf("KeycloakIdentityProvider %s is not ready", idpKey)
 	}
 	res.RecordIn(&mapper.Status.Instance, &mapper.Status.Realm)

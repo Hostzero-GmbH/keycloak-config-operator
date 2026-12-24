@@ -281,7 +281,7 @@ func (r *KeycloakGroupReconciler) getKeycloakClientAndRealm(ctx context.Context,
 		return nil, "", err
 	}
 
-	res, err := ResolveRealm(ctx, r.Client, r.ClientManager, owner.Namespace, owner.Spec.RealmRef, owner.Spec.ClusterRealmRef)
+	res, err := ResolveRealmFor(ctx, r.Client, r.ClientManager, group, owner.Namespace, owner.Spec.RealmRef, owner.Spec.ClusterRealmRef)
 	if err != nil {
 		return nil, "", err
 	}

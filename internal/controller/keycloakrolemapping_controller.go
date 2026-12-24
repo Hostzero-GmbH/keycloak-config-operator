@@ -196,11 +196,11 @@ func (r *KeycloakRoleMappingReconciler) resolveSubject(ctx context.Context, mapp
 			return "user", "", "", nil, err
 		}
 
-		res, err := ResolveRealm(ctx, r.Client, r.ClientManager, user.Namespace, user.Spec.RealmRef, user.Spec.ClusterRealmRef)
+		res, err := ResolveRealmFor(ctx, r.Client, r.ClientManager, mapping, user.Namespace, user.Spec.RealmRef, user.Spec.ClusterRealmRef)
 		if err != nil {
 			return "user", "", "", nil, err
 		}
-		if !user.Status.Ready || user.Status.UserID == "" {
+		if (!user.Status.Ready && !beingDeleted(mapping)) || user.Status.UserID == "" {
 			return "user", "", "", nil, fmt.Errorf("user %s is not ready", user.Name)
 		}
 		res.RecordIn(&mapping.Status.Instance, &mapping.Status.Realm)
@@ -214,11 +214,11 @@ func (r *KeycloakRoleMappingReconciler) resolveSubject(ctx context.Context, mapp
 			return "group", "", "", nil, err
 		}
 
-		res, err := r.resolveRealmFromGroup(ctx, group)
+		res, err := r.resolveRealmFromGroup(ctx, mapping, group)
 		if err != nil {
 			return "group", "", "", nil, err
 		}
-		if !group.Status.Ready || group.Status.GroupID == "" {
+		if (!group.Status.Ready && !beingDeleted(mapping)) || group.Status.GroupID == "" {
 			return "group", "", "", nil, fmt.Errorf("group %s is not ready", group.Name)
 		}
 		res.RecordIn(&mapping.Status.Instance, &mapping.Status.Realm)
@@ -227,7 +227,7 @@ func (r *KeycloakRoleMappingReconciler) resolveSubject(ctx context.Context, mapp
 	}
 
 	if group := mapping.Spec.Subject.ExistingGroup; group != nil {
-		res, err := ResolveRealm(ctx, r.Client, r.ClientManager, mapping.Namespace, group.RealmRef, group.ClusterRealmRef)
+		res, err := ResolveRealmFor(ctx, r.Client, r.ClientManager, mapping, mapping.Namespace, group.RealmRef, group.ClusterRealmRef)
 		if err != nil {
 			return "group", "", "", nil, err
 		}
@@ -246,7 +246,7 @@ func (r *KeycloakRoleMappingReconciler) resolveSubject(ctx context.Context, mapp
 		}
 
 		// Look up the service account user ID from Keycloak
-		saUser, err := kc.GetClientServiceAccount(ctx, realmName, client.Status.ClientUUID)
+		saUser, err := kc.GetClientServiceAccount(ctx, realmName, parentClientUUID(mapping, client))
 		if err != nil {
 			return "user", "", "", nil, fmt.Errorf("failed to get service account for client %s: %w", client.Name, err)
 		}
@@ -286,10 +286,10 @@ func (r *KeycloakRoleMappingReconciler) resolveRole(ctx context.Context, mapping
 				if err != nil {
 					return roleName, "client", "", err
 				}
-				if !client.Status.Ready || client.Status.ClientUUID == "" {
+				clientUUID = parentClientUUID(mapping, client)
+				if clientUUID == "" {
 					return roleName, "client", "", fmt.Errorf("client %s is not ready", client.Name)
 				}
-				clientUUID = client.Status.ClientUUID
 			} else {
 				// Use clientID directly - need to look up the UUID
 				clients, err := kc.GetClients(ctx, realmName, map[string]string{
@@ -314,7 +314,7 @@ func (r *KeycloakRoleMappingReconciler) resolveRole(ctx context.Context, mapping
 	if err != nil {
 		return "", "", "", err
 	}
-	if !role.Status.Ready || role.Status.RoleName == "" {
+	if (!role.Status.Ready && !beingDeleted(mapping)) || role.Status.RoleName == "" {
 		return "", "", "", fmt.Errorf("role %s is not ready", role.Name)
 	}
 
@@ -325,10 +325,11 @@ func (r *KeycloakRoleMappingReconciler) resolveRole(ctx context.Context, mapping
 		if err := r.Get(ctx, types.NamespacedName{Name: role.Spec.ClientRef.Name, Namespace: role.Namespace}, client); err != nil {
 			return roleName, "client", "", fmt.Errorf("failed to get client %s/%s: %w", role.Namespace, role.Spec.ClientRef.Name, err)
 		}
-		if !client.Status.Ready || client.Status.ClientUUID == "" {
+		clientUUID := parentClientUUID(mapping, client)
+		if clientUUID == "" {
 			return roleName, "client", "", fmt.Errorf("client %s is not ready", client.Name)
 		}
-		return roleName, "client", client.Status.ClientUUID, nil
+		return roleName, "client", clientUUID, nil
 	}
 
 	return roleName, "realm", "", nil
@@ -369,7 +370,22 @@ func (r *KeycloakRoleMappingReconciler) getClient(ctx context.Context, mapping *
 	return client, nil
 }
 
-func (r *KeycloakRoleMappingReconciler) resolveRealmFromGroup(ctx context.Context, group *keycloakv1beta1.KeycloakGroup) (*RealmResolution, error) {
+// parentClientUUID returns the Keycloak ID of a client the mapping refers to, or
+// "" if the client cannot be used yet. A deletion does not need the client to be
+// ready. It takes the ID from status.resourcePath if need be, because the client
+// drops status.clientUUID when it fails to reconcile.
+func parentClientUUID(mapping *keycloakv1beta1.KeycloakRoleMapping, kcClient *keycloakv1beta1.KeycloakClient) string {
+	switch {
+	case beingDeleted(mapping) && kcClient.Status.ClientUUID == "":
+		return extractIDFromPath(kcClient.Status.ResourcePath)
+	case beingDeleted(mapping) || kcClient.Status.Ready:
+		return kcClient.Status.ClientUUID
+	default:
+		return ""
+	}
+}
+
+func (r *KeycloakRoleMappingReconciler) resolveRealmFromGroup(ctx context.Context, mapping *keycloakv1beta1.KeycloakRoleMapping, group *keycloakv1beta1.KeycloakGroup) (*RealmResolution, error) {
 	// A nested group carries no realm ref of its own; the realm is held by the
 	// root of its parent chain.
 	owner, err := resolveGroupRealmOwner(ctx, r.Client, group)
@@ -377,7 +393,7 @@ func (r *KeycloakRoleMappingReconciler) resolveRealmFromGroup(ctx context.Contex
 		return nil, err
 	}
 
-	return ResolveRealm(ctx, r.Client, r.ClientManager, owner.Namespace, owner.Spec.RealmRef, owner.Spec.ClusterRealmRef)
+	return ResolveRealmFor(ctx, r.Client, r.ClientManager, mapping, owner.Namespace, owner.Spec.RealmRef, owner.Spec.ClusterRealmRef)
 }
 
 func (r *KeycloakRoleMappingReconciler) resolveServiceAccountSubject(ctx context.Context, mapping *keycloakv1beta1.KeycloakRoleMapping) (*keycloakv1beta1.KeycloakClient, *keycloak.Client, string, error) {
@@ -387,11 +403,11 @@ func (r *KeycloakRoleMappingReconciler) resolveServiceAccountSubject(ctx context
 		return nil, nil, "", fmt.Errorf("failed to get client %s/%s: %w", mapping.Namespace, ref.Name, err)
 	}
 
-	res, err := ResolveRealm(ctx, r.Client, r.ClientManager, client.Namespace, client.Spec.RealmRef, client.Spec.ClusterRealmRef)
+	res, err := ResolveRealmFor(ctx, r.Client, r.ClientManager, mapping, client.Namespace, client.Spec.RealmRef, client.Spec.ClusterRealmRef)
 	if err != nil {
 		return nil, nil, "", err
 	}
-	if !client.Status.Ready || client.Status.ClientUUID == "" {
+	if parentClientUUID(mapping, client) == "" {
 		return nil, nil, "", fmt.Errorf("client %s is not ready", client.Name)
 	}
 	res.RecordIn(&mapping.Status.Instance, &mapping.Status.Realm)

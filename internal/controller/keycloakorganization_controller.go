@@ -223,7 +223,7 @@ func (r *KeycloakOrganizationReconciler) checkKeycloakVersionForOrganizations(ve
 }
 
 func (r *KeycloakOrganizationReconciler) getKeycloakClientRealmAndVersion(ctx context.Context, org *keycloakv1beta1.KeycloakOrganization) (*keycloak.Client, string, string, error) {
-	res, err := ResolveRealm(ctx, r.Client, r.ClientManager, org.Namespace, org.Spec.RealmRef, org.Spec.ClusterRealmRef)
+	res, err := ResolveRealmFor(ctx, r.Client, r.ClientManager, org, org.Namespace, org.Spec.RealmRef, org.Spec.ClusterRealmRef)
 	if err != nil {
 		return nil, "", "", err
 	}

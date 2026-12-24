@@ -263,7 +263,7 @@ func (r *KeycloakClientReconciler) getKeycloakClientAndRealm(ctx context.Context
 		realmRef.RealmRef = fmt.Sprintf("%s/%s", kcClient.Namespace, kcClient.Spec.RealmRef.Name)
 	}
 
-	res, err := ResolveRealm(ctx, r.Client, r.ClientManager, kcClient.Namespace, kcClient.Spec.RealmRef, kcClient.Spec.ClusterRealmRef)
+	res, err := ResolveRealmFor(ctx, r.Client, r.ClientManager, kcClient, kcClient.Namespace, kcClient.Spec.RealmRef, kcClient.Spec.ClusterRealmRef)
 	if err != nil {
 		return nil, "", instanceRef, realmRef, err
 	}
