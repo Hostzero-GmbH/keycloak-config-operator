@@ -150,6 +150,8 @@ func (r *KeycloakIdentityProviderReconciler) Reconcile(ctx context.Context, req 
 
 	desiredHash := definitionHash(definition)
 
+	resourcePath := fmt.Sprintf("/admin/realms/%s/identity-provider/instances/%s", realmName, alias)
+
 	// Check if identity provider exists by alias
 	existingIdp, err := kc.GetIdentityProvider(ctx, realmName, alias)
 	if err != nil && !keycloak.IsNotFound(err) {
@@ -169,7 +171,14 @@ func (r *KeycloakIdentityProviderReconciler) Reconcile(ctx context.Context, req 
 		}
 		idp.Status.LastAppliedDefinitionHash = desiredHash
 		log.Info("identity provider created successfully", "alias", alias)
+		if err := recordResourcePath(ctx, r.Client, idp, &idp.Status.ResourcePath, resourcePath); err != nil {
+			return ctrl.Result{}, err
+		}
 	} else {
+		if err := recordResourcePath(ctx, r.Client, idp, &idp.Status.ResourcePath, resourcePath); err != nil {
+			return ctrl.Result{}, err
+		}
+
 		// Identity provider exists — check if update is needed (drift-detection)
 		// to avoid reconcile-storms where every 5-min sync triggers an unneeded
 		// PUT. idpDefinitionsMatch cannot see changes to the masked
@@ -239,7 +248,6 @@ func (r *KeycloakIdentityProviderReconciler) Reconcile(ctx context.Context, req 
 	}
 
 	// Update status
-	idp.Status.ResourcePath = fmt.Sprintf("/admin/realms/%s/identity-provider/instances/%s", realmName, alias)
 	return r.updateStatus(ctx, idp, true, "Ready", "Identity provider synchronized", alias)
 }
 
@@ -364,6 +372,11 @@ func sameRealmPlacement(idp *keycloakv1beta1.KeycloakIdentityProvider, org *keyc
 }
 
 func (r *KeycloakIdentityProviderReconciler) deleteIdentityProvider(ctx context.Context, idp *keycloakv1beta1.KeycloakIdentityProvider) error {
+	if idp.Status.ResourcePath == "" {
+		log.FromContext(ctx).Info("identity provider never synchronized, leaving Keycloak unchanged")
+		return nil
+	}
+
 	kc, realmName, err := r.getKeycloakClientAndRealm(ctx, idp)
 	if err != nil {
 		return err

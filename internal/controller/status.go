@@ -2,10 +2,13 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"reflect"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -69,6 +72,39 @@ func writeStatusIfChanged(ctx context.Context, c client.Client, obj client.Objec
 		return ctrl.Result{RequeueAfter: GetSyncPeriod()}, nil
 	}
 	return ctrl.Result{RequeueAfter: ErrorRequeueDelay}, nil
+}
+
+// recordResourcePath stores the API path of an object as soon as it was created
+// or found in Keycloak. The delete path takes an empty status.resourcePath as
+// "never synchronized" and leaves Keycloak alone, so the path must not wait for
+// the status write at the end of the reconcile: if the resource is deleted while
+// its first reconcile is still running, that write fails with a conflict and the
+// new object would stay behind. The patch carries no resourceVersion, so it cannot
+// conflict. It repeats status.ready, because the CRDs require that field and this
+// can be the first status write of a resource.
+//
+// field is obj's status.resourcePath. Every other status field of obj keeps its
+// in-memory value for the write at the end.
+func recordResourcePath(ctx context.Context, c client.Client, obj client.Object, field *string, path string) error {
+	if *field == path {
+		return nil
+	}
+	ready := reflect.ValueOf(obj).Elem().FieldByName("Status").FieldByName("Ready").Bool()
+	patch, err := json.Marshal(map[string]any{"status": map[string]any{"ready": ready, "resourcePath": path}})
+	if err != nil {
+		return err
+	}
+	// Patch overwrites its argument with the server's answer, hence the copy.
+	stored, ok := obj.DeepCopyObject().(client.Object)
+	if !ok {
+		return fmt.Errorf("%T is not a client.Object", obj)
+	}
+	if err := c.Status().Patch(ctx, stored, client.RawPatch(types.MergePatchType, patch)); err != nil {
+		return fmt.Errorf("failed to record status.resourcePath: %w", err)
+	}
+	obj.SetResourceVersion(stored.GetResourceVersion())
+	*field = path
+	return nil
 }
 
 // statusMatchesStored reports whether obj's in-memory status already equals the

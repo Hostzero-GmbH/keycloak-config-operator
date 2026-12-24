@@ -148,6 +148,8 @@ func (r *KeycloakRealmReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	// forces the full PUT.
 	desiredHash := definitionHash(definition)
 
+	resourcePath := fmt.Sprintf("/admin/realms/%s", realmName)
+
 	// Check if realm exists. Only a 404 says it does not; any other error leaves
 	// that open, and the realm is not created on a guess.
 	currentRaw, err := kc.GetRealmRaw(ctx, realmName)
@@ -164,15 +166,21 @@ func (r *KeycloakRealmReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			return r.updateStatus(ctx, realm, false, "CreateFailed", fmt.Sprintf("Failed to create realm: %v", err), instanceRef)
 		}
 		log.Info("realm created successfully", "realm", realmName)
+		if err := recordResourcePath(ctx, r.Client, realm, &realm.Status.ResourcePath, resourcePath); err != nil {
+			return ctrl.Result{}, err
+		}
 		if !flowBindingsDeferred {
 			realm.Status.LastAppliedDefinitionHash = desiredHash
 		}
 		if flowBindingsDeferred {
 			log.Info("deferred realm authentication flow bindings until referenced flows exist", "realm", realmName)
-			return r.updateStatusFlowBindingsDeferred(ctx, realm, realmName, instanceRef)
+			return r.updateStatusFlowBindingsDeferred(ctx, realm, instanceRef)
 		}
 	} else {
 		// Realm exists — check if update is needed (drift-detection)
+		if err := recordResourcePath(ctx, r.Client, realm, &realm.Status.ResourcePath, resourcePath); err != nil {
+			return ctrl.Result{}, err
+		}
 		definition = mergeIDIntoDefinition(definition, idFromRaw(currentRaw))
 		definition = preserveRealmFieldsResetOnUpdate(definition, currentRaw)
 
@@ -200,7 +208,7 @@ func (r *KeycloakRealmReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 					RecordError(controllerName, "keycloak_api_error")
 					return r.updateStatus(ctx, realm, false, "UpdateFailed", fmt.Sprintf("Failed to update realm: %v", err), instanceRef)
 				}
-				return r.updateStatusFlowBindingsDeferred(ctx, realm, realmName, instanceRef)
+				return r.updateStatusFlowBindingsDeferred(ctx, realm, instanceRef)
 			}
 			realm.Status.LastAppliedDefinitionHash = desiredHash
 			log.Info("realm updated successfully", "realm", realmName)
@@ -210,7 +218,6 @@ func (r *KeycloakRealmReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	// Update status
-	realm.Status.ResourcePath = fmt.Sprintf("/admin/realms/%s", realmName)
 	return r.updateStatus(ctx, realm, true, "Ready", "Realm synchronized", instanceRef)
 }
 
@@ -231,6 +238,11 @@ func (r *KeycloakRealmReconciler) getKeycloakClient(ctx context.Context, realm *
 }
 
 func (r *KeycloakRealmReconciler) deleteRealm(ctx context.Context, realm *keycloakv1beta1.KeycloakRealm) error {
+	if realm.Status.ResourcePath == "" {
+		log.FromContext(ctx).Info("realm never synchronized, leaving Keycloak unchanged")
+		return nil
+	}
+
 	kc, _, err := r.getKeycloakClient(ctx, realm)
 	if err != nil {
 		return err
@@ -253,8 +265,7 @@ const FlowBindingsDeferredReason = "FlowBindingsDeferred"
 // updateStatusFlowBindingsDeferred keeps the realm Ready (dependents, including
 // the referenced flows, must be able to reconcile) but exposes the pending
 // bindings via the status reason, and schedules a short retry.
-func (r *KeycloakRealmReconciler) updateStatusFlowBindingsDeferred(ctx context.Context, realm *keycloakv1beta1.KeycloakRealm, realmName string, instanceRef *keycloakv1beta1.InstanceRef) (ctrl.Result, error) {
-	realm.Status.ResourcePath = fmt.Sprintf("/admin/realms/%s", realmName)
+func (r *KeycloakRealmReconciler) updateStatusFlowBindingsDeferred(ctx context.Context, realm *keycloakv1beta1.KeycloakRealm, instanceRef *keycloakv1beta1.InstanceRef) (ctrl.Result, error) {
 	result, err := r.updateStatus(ctx, realm, true, FlowBindingsDeferredReason, "Realm synchronized; authentication flow bindings will be retried after referenced flows exist", instanceRef)
 	if err != nil {
 		return result, err

@@ -162,7 +162,7 @@ metadata:
 
 ### Preserving Resources on Deletion
 
-By default, when you delete a Custom Resource, the operator also deletes the corresponding resource in Keycloak. If you want to keep the resource in Keycloak while removing the CR from Kubernetes, use the `keycloak.hostzero.com/preserve-resource` annotation:
+By default, when you delete a Custom Resource, the operator also deletes the corresponding resource in Keycloak, unless the CR never synchronized (its `status.resourcePath` is empty). If you want to keep the resource in Keycloak while removing the CR from Kubernetes, use the `keycloak.hostzero.com/preserve-resource` annotation:
 
 ```yaml
 apiVersion: keycloak.hostzero.com/v1beta1

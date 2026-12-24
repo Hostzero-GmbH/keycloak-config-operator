@@ -134,8 +134,14 @@ func (r *KeycloakClientScopeReconciler) Reconcile(ctx context.Context, req ctrl.
 			return r.updateStatus(ctx, clientScope, false, "CreateFailed", fmt.Sprintf("Failed to create client scope: %v", err), "")
 		}
 		log.Info("client scope created successfully", "name", scopeDef.Name, "id", scopeID)
+		if err := recordResourcePath(ctx, r.Client, clientScope, &clientScope.Status.ResourcePath, fmt.Sprintf("/admin/realms/%s/client-scopes/%s", realmName, scopeID)); err != nil {
+			return ctrl.Result{}, err
+		}
 	} else {
 		// Client scope exists — check if update is needed
+		if err := recordResourcePath(ctx, r.Client, clientScope, &clientScope.Status.ResourcePath, fmt.Sprintf("/admin/realms/%s/client-scopes/%s", realmName, scopeID)); err != nil {
+			return ctrl.Result{}, err
+		}
 		definition = mergeIDIntoDefinition(definition, &scopeID)
 
 		driftKeys, driftErr := definitionDriftKeys(definition, currentRaw)
@@ -152,7 +158,6 @@ func (r *KeycloakClientScopeReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 
 	// Update status
-	clientScope.Status.ResourcePath = fmt.Sprintf("/admin/realms/%s/client-scopes/%s", realmName, scopeID)
 	return r.updateStatus(ctx, clientScope, true, "Ready", "Client scope synchronized", scopeID)
 }
 
@@ -166,6 +171,11 @@ func (r *KeycloakClientScopeReconciler) getKeycloakClientAndRealm(ctx context.Co
 }
 
 func (r *KeycloakClientScopeReconciler) deleteClientScope(ctx context.Context, clientScope *keycloakv1beta1.KeycloakClientScope) error {
+	if clientScope.Status.ResourcePath == "" {
+		log.FromContext(ctx).Info("client scope never synchronized, leaving Keycloak unchanged")
+		return nil
+	}
+
 	kc, realmName, err := r.getKeycloakClientAndRealm(ctx, clientScope)
 	if err != nil {
 		return err

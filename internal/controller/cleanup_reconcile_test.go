@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
@@ -79,17 +80,25 @@ func cleanupCases(t *testing.T) []cleanupCase {
 		gets    map[string]string
 		deletes string
 	}{
-		"realm": {deletes: "/admin/realms/my-realm"},
+		"realm": {status: `{"resourcePath":"/admin/realms/my-realm"}`, deletes: "/admin/realms/my-realm"},
 		"client": {
+			status:  `{"resourcePath":"` + realmAdmin + `/clients/id-1"}`,
 			gets:    map[string]string{realmAdmin + "/clients": `[{"id":"id-1","clientId":"my-app"}]`},
 			deletes: realmAdmin + "/clients/id-1",
 		},
-		"realm role":               {status: `{"roleName":"viewer"}`, deletes: realmAdmin + "/roles/viewer"},
-		"user":                     {status: `{"userID":"id-1"}`, deletes: realmAdmin + "/users/id-1"},
-		"identity provider":        {deletes: realmAdmin + "/identity-provider/instances/github"},
+		"realm role": {status: `{"roleName":"viewer"}`, deletes: realmAdmin + "/roles/viewer"},
+		"user":       {status: `{"userID":"id-1"}`, deletes: realmAdmin + "/users/id-1"},
+		"identity provider": {
+			status:  `{"resourcePath":"` + realmAdmin + `/identity-provider/instances/github"}`,
+			deletes: realmAdmin + "/identity-provider/instances/github",
+		},
 		"identity provider mapper": {status: `{"mapperID":"id-1"}`, deletes: realmAdmin + "/identity-provider/instances/github/mappers/id-1"},
-		"required action":          {deletes: realmAdmin + "/authentication/required-actions/my-action"},
+		"required action": {
+			status:  `{"resourcePath":"` + realmAdmin + `/authentication/required-actions/my-action"}`,
+			deletes: realmAdmin + "/authentication/required-actions/my-action",
+		},
 		"client scope": {
+			status:  `{"resourcePath":"` + realmAdmin + `/client-scopes/id-1"}`,
 			gets:    map[string]string{realmAdmin + "/client-scopes": `[{"id":"id-1","name":"groups-scope"}]`},
 			deletes: realmAdmin + "/client-scopes/id-1",
 		},
@@ -180,6 +189,7 @@ func cleanupCases(t *testing.T) []cleanupCase {
 					Subject: keycloakv1beta1.RoleMappingSubject{UserRef: &keycloakv1beta1.ResourceRef{Name: "alice"}},
 					Role:    &keycloakv1beta1.RoleDefinition{Name: "viewer"},
 				},
+				Status: keycloakv1beta1.KeycloakRoleMappingStatus{ResourcePath: realmAdmin + "/users/alice-id/role-mappings"},
 			},
 			parents: []client.Object{&keycloakv1beta1.KeycloakUser{
 				ObjectMeta: metav1.ObjectMeta{Name: "alice", Namespace: reconcileNamespace},
@@ -365,6 +375,7 @@ func TestReconcile_DeleteRoleMappingWithoutServiceAccount(t *testing.T) {
 			Subject: keycloakv1beta1.RoleMappingSubject{ServiceAccountRef: &keycloakv1beta1.ResourceRef{Name: "my-app"}},
 			Role:    &keycloakv1beta1.RoleDefinition{Name: "viewer"},
 		},
+		Status: keycloakv1beta1.KeycloakRoleMappingStatus{ResourcePath: realmAdmin + "/users/sa-id/role-mappings"},
 	}
 	kcClient := &keycloakv1beta1.KeycloakClient{
 		ObjectMeta: metav1.ObjectMeta{Name: "my-app", Namespace: reconcileNamespace},
@@ -403,7 +414,10 @@ func TestReconcile_DeleteIdentityProviderWithTokenExchange(t *testing.T) {
 			idp := &keycloakv1beta1.KeycloakIdentityProvider{
 				ObjectMeta: withFinalizer(metav1.ObjectMeta{Name: "github"}),
 				Spec:       keycloakv1beta1.KeycloakIdentityProviderSpec{RealmRef: &keycloakv1beta1.ResourceRef{Name: "realm"}, Alias: strPtr("github")},
-				Status:     keycloakv1beta1.KeycloakIdentityProviderStatus{TokenExchange: &keycloakv1beta1.IDPTokenExchangeStatus{PolicyID: "policy-id"}},
+				Status: keycloakv1beta1.KeycloakIdentityProviderStatus{
+					ResourcePath:  idpPath,
+					TokenExchange: &keycloakv1beta1.IDPTokenExchangeStatus{PolicyID: "policy-id"},
+				},
 			}
 			fakeKC := &cleanupKeycloak{gets: map[string]string{
 				realmAdmin + "/clients": `[{"id":"rm-id","clientId":"realm-management"}]`,
@@ -424,6 +438,175 @@ func TestReconcile_DeleteIdentityProviderWithTokenExchange(t *testing.T) {
 			} else {
 				require.Empty(t, fakeKC.deletes, "the identity provider must outlive its policy")
 			}
+		})
+	}
+}
+
+// TestReconcile_DeleteOfNeverSynchronized pins that a resource that never
+// synchronized leaves Keycloak alone, even if Keycloak holds an object of the
+// same name: someone else made that one. It needs no Keycloak to go away either.
+func TestReconcile_DeleteOfNeverSynchronized(t *testing.T) {
+	for _, outage := range []bool{false, true} {
+		for _, tc := range cleanupCases(t) {
+			t.Run(fmt.Sprintf("%s, outage %t", tc.name, outage), func(t *testing.T) {
+				reflect.ValueOf(tc.object).Elem().FieldByName("Status").SetZero()
+				fakeKC := &cleanupKeycloak{outage: outage}
+				h := tc.harness(t, fakeKC)
+
+				require.NoError(t, h.client.Delete(context.Background(), tc.object))
+				h.reconcile(t, tc.newR(h), tc.object.GetName())
+
+				require.False(t, tc.exists(t, h))
+				require.Empty(t, fakeKC.deletes)
+			})
+		}
+	}
+}
+
+// TestReconcile_DeleteOfClusterRealm covers the two tests above for the one kind
+// cleanupCases leaves out.
+func TestReconcile_DeleteOfClusterRealm(t *testing.T) {
+	for name, tc := range map[string]struct {
+		resourcePath string
+		deletes      []string
+	}{
+		"synchronized":       {resourcePath: "/admin/realms/shared", deletes: []string{"/admin/realms/shared"}},
+		"never synchronized": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			realm := &keycloakv1beta1.ClusterKeycloakRealm{
+				ObjectMeta: metav1.ObjectMeta{Name: "shared", Finalizers: []string{FinalizerName}},
+				Spec: keycloakv1beta1.ClusterKeycloakRealmSpec{
+					InstanceRef: &keycloakv1beta1.NamespacedRef{Name: "kci", Namespace: reconcileNamespace},
+					RealmName:   strPtr("shared"),
+				},
+				Status: keycloakv1beta1.ClusterKeycloakRealmStatus{ResourcePath: tc.resourcePath},
+			}
+			fakeKC := &cleanupKeycloak{}
+			h := newReconcileHarness(t, fakeKC.handler(), realm)
+			r := &ClusterKeycloakRealmReconciler{Client: h.client, Scheme: h.client.Scheme(), ClientManager: h.manager}
+
+			require.NoError(t, h.client.Delete(ctx, realm))
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(realm)})
+			require.NoError(t, err)
+
+			require.True(t, apierrors.IsNotFound(h.client.Get(ctx, client.ObjectKeyFromObject(realm), realm)))
+			require.Equal(t, tc.deletes, fakeKC.deletes)
+		})
+	}
+}
+
+// firstSyncKeycloak has nothing until the first write. From then on it holds the
+// objects in gets; onCreate runs before that write is answered, and every later
+// write fails while failWrites is set.
+type firstSyncKeycloak struct {
+	cleanupKeycloak
+	created    bool
+	onCreate   func()
+	failWrites bool
+}
+
+func (f *firstSyncKeycloak) handler() http.Handler {
+	full := f.cleanupKeycloak.handler()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case !strings.HasPrefix(r.URL.Path, "/admin/") || (r.Method == http.MethodGet && f.created):
+			full.ServeHTTP(w, r)
+		case r.Method == http.MethodGet:
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/clients"), strings.HasSuffix(r.URL.Path, "/client-scopes"):
+				writeUserJSON(w, []interface{}{})
+			case strings.HasSuffix(r.URL.Path, "/roles/viewer"): // the role to map exists already
+				full.ServeHTTP(w, r)
+			default:
+				http.Error(w, `{"error":"Could not find object"}`, http.StatusNotFound)
+			}
+		case !f.created:
+			f.created = true
+			if f.onCreate != nil {
+				f.onCreate()
+			}
+			w.Header().Set("Location", r.URL.Path+"/id-1")
+			w.WriteHeader(http.StatusCreated)
+		case f.failWrites:
+			http.Error(w, `{"error":"unknown_error"}`, http.StatusBadRequest) // a 5xx would be retried
+		default:
+			full.ServeHTTP(w, r)
+		}
+	})
+}
+
+// foundByNameCases are the cleanupCases of the kinds that a deletion finds by
+// name, without the status of an earlier synchronization.
+func foundByNameCases(t *testing.T) []cleanupCase {
+	t.Helper()
+	var cases []cleanupCase
+	for _, tc := range cleanupCases(t) {
+		switch tc.name {
+		case "realm", "client", "client scope", "identity provider", "required action", "role mapping":
+			reflect.ValueOf(tc.object).Elem().FieldByName("Status").SetZero()
+			cases = append(cases, tc)
+		}
+	}
+	require.Len(t, cases, 6)
+	return cases
+}
+
+// TestReconcile_DeleteDuringFirstSync pins that a resource deleted while its
+// first reconcile is creating the object still takes the object with it.
+func TestReconcile_DeleteDuringFirstSync(t *testing.T) {
+	for _, tc := range foundByNameCases(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			fakeKC := &firstSyncKeycloak{cleanupKeycloak: cleanupKeycloak{gets: tc.gets}}
+			h := newReconcileHarness(t, fakeKC.handler(), append([]client.Object{tc.object}, tc.parents...)...)
+			fakeKC.onCreate = func() { require.NoError(t, h.client.Delete(ctx, tc.object)) }
+			r := tc.newR(h)
+			req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(tc.object)}
+
+			// The status write at the end may run into a conflict; the
+			// controller then simply reconciles again.
+			if _, err := r.Reconcile(ctx, req); err != nil {
+				require.True(t, apierrors.IsConflict(err), err)
+			}
+			require.True(t, fakeKC.created)
+			h.reconcile(t, r, tc.object.GetName())
+
+			require.False(t, tc.exists(t, h))
+			require.Equal(t, []string{tc.deletes}, fakeKC.deletes)
+		})
+	}
+}
+
+// TestReconcile_DeleteAfterIncompleteSync pins that a resource whose object was
+// created, but never became ready because a later step failed, still takes the
+// object with it.
+func TestReconcile_DeleteAfterIncompleteSync(t *testing.T) {
+	for _, tc := range foundByNameCases(t) {
+		switch obj := tc.object.(type) {
+		case *keycloakv1beta1.KeycloakRequiredAction: // registered, then configured
+		case *keycloakv1beta1.KeycloakClient:
+			obj.Spec.DefaultClientScopes = &[]string{"groups-scope"}
+			tc.gets[realmAdmin+"/client-scopes"] = `[{"id":"scope-1","name":"groups-scope"}]`
+			tc.gets[realmAdmin+"/clients/id-1/default-client-scopes"] = `[]`
+		default:
+			continue // nothing follows the create
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			fakeKC := &firstSyncKeycloak{cleanupKeycloak: cleanupKeycloak{gets: tc.gets}, failWrites: true}
+			h := newReconcileHarness(t, fakeKC.handler(), append([]client.Object{tc.object}, tc.parents...)...)
+			r := tc.newR(h)
+
+			h.reconcile(t, r, tc.object.GetName())
+			ready, _ := readyStatus(t, h, tc.object)
+			require.False(t, ready)
+
+			fakeKC.failWrites = false
+			require.NoError(t, h.client.Delete(context.Background(), tc.object))
+			h.reconcile(t, r, tc.object.GetName())
+			require.False(t, tc.exists(t, h))
+			require.Equal(t, []string{tc.deletes}, fakeKC.deletes)
 		})
 	}
 }
